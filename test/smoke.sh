@@ -35,6 +35,7 @@ grep -q '^opcache.enable 1$' <<<"$out" || fail "OPcache in prd nicht aktiv"
 curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^x-dockerweb-test: 1' || fail "APACHE_EXTRA_CONF wirkt nicht"
 curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^x-content-type-options: nosniff' || fail "Security-Header fehlen"
 curl -sI http://127.0.0.1:18080/.git/config | head -1 | grep -q ' 403' || fail ".git nicht gesperrt"
+curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^server: apache\s*$' || fail "Server-Header verraet Version/OS"
 docker exec dw-smoke dockerweb config >/dev/null || fail "dockerweb config"
 docker exec dw-smoke dockerweb version
 docker exec dw-smoke dockerweb compose | grep -q 'ghcr.io/cpfaffinger/dockerweb' || fail "compose-Vorlage fehlt"

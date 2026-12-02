@@ -51,7 +51,10 @@ RUN for ext in bcmath bz2 curl exif ffi gd gettext iconv intl mbstring mysqli pd
 RUN mkdir -p /etc/snmp && printf 'mibs :\n' > /etc/snmp/snmp.conf
 
 # Apache-Module, Logs auf stdout/stderr, Session-Verzeichnis
+# security.conf von Debian wird alphabetisch NACH 99-*.conf geladen und setzt ServerTokens OS
+# und ServerSignature On zurueck; die Werte stehen jetzt in 99-dockerweb.conf.
 RUN a2enmod remoteip rewrite headers deflate expires && \
+    a2disconf security && \
     ln -sf /dev/stdout /var/log/apache2/access.log && \
     ln -sf /dev/stderr /var/log/apache2/error.log && \
     ln -sf /dev/stdout /var/log/apache2/other_vhosts_access.log && \
