@@ -1,0 +1,49 @@
+# dockerweb – docker-compose.yml fuer eine Stage. Fuer alle Stages identisch,
+# alles Stage-spezifische steht in der .env daneben.
+#
+# Start/Stopp wie bisher ueber systemd:  systemctl restart dockerweb@<stage>
+# Update auf ein neues Image:            docker compose pull && docker compose up -d
+
+services:
+  web:
+    image: ghcr.io/cpfaffinger/dockerweb:${DOCKERWEB_TAG:-8.5}
+    container_name: web_${STAGENAME}
+    hostname: ${STAGENAME}.pulse.internal
+    # Die ganze .env geht in den Container: DB-Zugang, dockerweb-Einstellungen und
+    # App-Variablen (CDN_ROLE, REPLICATION_*, PAYMENT_ENC_KEY, ...).
+    env_file: .env
+    restart: always
+    shm_size: ${SHM_SIZE:-512m}
+    # Deckel gegen ausufernde Worker, keine Reservierung. 0 = ohne Grenze.
+    mem_limit: ${MEM_LIMIT:-4g}
+    ports:
+      - 127.0.0.1:280${STAGEID}:80
+    volumes:
+      - ./webroot:/var/www/html
+      - ./backups:/var/www/backups
+      - type: tmpfs
+        target: /var/lib/php/sessions
+        tmpfs:
+          mode: 01777
+      - type: tmpfs
+        target: /var/tmp
+        tmpfs:
+          mode: 01777
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          mode: 01777
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - dockerwebnetphp
+
+networks:
+  dockerwebnetphp:
+    name: dockerwebnetphp
+    external: true

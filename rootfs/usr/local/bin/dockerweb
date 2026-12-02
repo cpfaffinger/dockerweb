@@ -1,0 +1,166 @@
+#!/bin/bash
+# dockerweb – Werkzeuge im Container (ersetzt save.sh, restore.sh, delete.sh, wipe.sh,
+# fixWebrootChmod.sh aus den Stage-Ordnern).
+#
+# Aufruf vom Host:  docker exec web_<stage> dockerweb <befehl> [argumente]
+#                   docker exec -it web_<stage> dockerweb wipe     (fragt nach)
+#
+# Sicherungen liegen in /var/www/backups (im Stage-Ordner: ./backups), Namensschema wie bisher:
+#   backup<N>.sql  und  webroot.backup<N>/
+set -euo pipefail
+
+WEBROOT=/var/www/html
+BACKUPS=/var/www/backups
+
+die() { echo "dockerweb: $*" >&2; exit 1; }
+
+need_db() {
+  [ -n "${DBNAME:-}" ] && [ -n "${DBUSER:-}" ] || die "DBNAME/DBUSER fehlen in der Umgebung (.env)"
+}
+
+# DB-Client-Optionen; Passwort nur ueber MYSQL_PWD, nie auf der Kommandozeile
+db_opts() {
+  local opts=(-h "${DBHOST:-host.docker.internal}" -u "$DBUSER")
+  [ -n "${DBPORT:-}" ] && opts+=(-P "$DBPORT")
+  case "${DB_SSL_VERIFY:-0}" in 1|on|true|yes) ;; *) opts+=(--skip-ssl-verify-server-cert) ;; esac
+  # shellcheck disable=SC2206
+  [ -n "${DB_CLIENT_OPTS:-}" ] && opts+=(${DB_CLIENT_OPTS})
+  printf '%s\n' "${opts[@]}"
+}
+
+run_db() {   # run_db <programm> [weitere argumente]
+  local prog=$1; shift
+  local -a o; mapfile -t o < <(db_opts)
+  MYSQL_PWD="${DBPASSWORD:-}" "$prog" "${o[@]}" "$@"
+}
+
+facility() {
+  local f=${1:-0}
+  [[ "$f" =~ ^[A-Za-z0-9_-]+$ ]] || die "ungueltiger Sicherungsname '$f'"
+  echo "$f"
+}
+
+fix_perms() {
+  chown -R 33:33 "$WEBROOT"
+  chmod -R 770 "$WEBROOT"
+}
+
+reload_apache() {
+  # graceful: Apache laedt mod_php neu, damit ist auch der OPcache leer
+  if apache2ctl -k graceful 2>/dev/null; then echo "Apache neu geladen (OPcache geleert)"; fi
+}
+
+cmd_save() {
+  need_db
+  local f; f=$(facility "${1:-0}")
+  mkdir -p "$BACKUPS"
+  echo "Sichere DB $DBNAME -> $BACKUPS/backup$f.sql"
+  run_db mariadb-dump --single-transaction --quick --hex-blob --routines --triggers --events \
+    "$DBNAME" > "$BACKUPS/backup$f.sql.tmp"
+  mv -f "$BACKUPS/backup$f.sql.tmp" "$BACKUPS/backup$f.sql"
+  echo "Sichere Webroot -> $BACKUPS/webroot.backup$f/"
+  rm -rf "$BACKUPS/webroot.backup$f"
+  cp -a "$WEBROOT" "$BACKUPS/webroot.backup$f"
+  echo "ok, gesichert als $f"
+}
+
+cmd_restore() {
+  need_db
+  local f; f=$(facility "${1:-0}")
+  [ -d "$BACKUPS/webroot.backup$f" ] || die "$BACKUPS/webroot.backup$f gibt es nicht"
+  [ -f "$BACKUPS/backup$f.sql" ] || die "$BACKUPS/backup$f.sql gibt es nicht"
+  echo "Stelle Sicherung $f wieder her"
+  find "$WEBROOT" -mindepth 1 -delete
+  cp -a "$BACKUPS/webroot.backup$f/." "$WEBROOT/"
+  run_db mariadb "$DBNAME" < "$BACKUPS/backup$f.sql"
+  fix_perms
+  reload_apache
+  echo "ok"
+}
+
+cmd_delete() {
+  local f; f=$(facility "${1:-0}")
+  echo "Loesche Sicherung $f"
+  rm -rf "$BACKUPS/webroot.backup$f"
+  rm -f "$BACKUPS/backup$f.sql"
+}
+
+cmd_list() {
+  [ -d "$BACKUPS" ] || { echo "keine Sicherungen"; return; }
+  local any=0
+  for d in "$BACKUPS"/webroot.backup*; do
+    [ -e "$d" ] || continue
+    any=1
+    local f=${d##*/webroot.backup}
+    local sql="$BACKUPS/backup$f.sql"
+    printf '%-10s %-20s webroot %-8s sql %s\n' "$f" "$(date -r "$d" '+%Y-%m-%d %H:%M')" \
+      "$(du -sh "$d" 2>/dev/null | cut -f1)" "$( [ -f "$sql" ] && du -sh "$sql" | cut -f1 || echo fehlt)"
+  done
+  [ "$any" = 1 ] || echo "keine Sicherungen"
+}
+
+cmd_wipe() {
+  need_db
+  if [ "${1:-}" != "--yes" ]; then
+    [ -t 0 ] || die "wipe ohne Terminal nur mit --yes"
+    echo "!!! ACHTUNG: loescht alle Tabellen in $DBNAME und den gesamten Webroot !!!"
+    read -r -p "Wirklich fortfahren? (y eingeben) " -n 1 reply; echo
+    [[ "$reply" =~ ^[Yy]$ ]] || { echo "abgebrochen"; exit 1; }
+  fi
+  find "$WEBROOT" -mindepth 1 -delete
+  echo "Webroot geleert"
+  local tables
+  tables=$(run_db mariadb "$DBNAME" -sN -e "SHOW TABLES")
+  if [ -z "$tables" ]; then
+    echo "DB ist schon leer"
+  else
+    local q="SET FOREIGN_KEY_CHECKS = 0;"
+    for t in $tables; do q+="DROP TABLE \`$t\`;"; done
+    q+="SET FOREIGN_KEY_CHECKS = 1;"
+    run_db mariadb "$DBNAME" -e "$q"
+    echo "alle Tabellen geloescht"
+  fi
+  reload_apache
+}
+
+cmd_config() {
+  cat /run/dockerweb/settings 2>/dev/null || echo "noch keine Einstellungen erzeugt"
+  echo "--- wirksame PHP-Werte (Apache-SAPI kann abweichen, wenn per .htaccess gesetzt)"
+  php -r 'foreach (["memory_limit","max_execution_time","max_input_vars","post_max_size","upload_max_filesize","display_errors","error_reporting","opcache.enable","opcache.jit","date.timezone","session.cookie_secure"] as $k) printf("%-28s %s\n", $k, ini_get($k));'
+}
+
+usage() {
+  cat <<'EOF'
+dockerweb <befehl>
+  save [N]        DB-Dump und Webroot-Kopie nach /var/www/backups (N Standard 0)
+  restore [N]     Sicherung N zurueckspielen (Webroot ersetzen, DB einspielen, Apache neu laden)
+  delete [N]      Sicherung N loeschen
+  list            Sicherungen anzeigen
+  wipe [--yes]    Webroot leeren und alle Tabellen loeschen
+  fix-perms       Webroot auf 33:33 und 770 setzen
+  db [args]       mariadb-Client auf die Stage-DB
+  dump            DB-Dump nach stdout
+  config          wirksame dockerweb-Einstellungen anzeigen
+  compose         docker-compose.yml-Vorlage ausgeben
+  env-example     .env-Vorlage mit allen Einstellungen ausgeben
+  version         Image-Version
+EOF
+}
+
+c=${1:-help}; shift || true
+case "$c" in
+  save)        cmd_save "$@" ;;
+  restore)     cmd_restore "$@" ;;
+  delete)      cmd_delete "$@" ;;
+  list)        cmd_list ;;
+  wipe)        cmd_wipe "$@" ;;
+  fix-perms)   fix_perms; echo ok ;;
+  db)          need_db; run_db mariadb "$DBNAME" "$@" ;;
+  dump)        need_db; run_db mariadb-dump --single-transaction --quick --hex-blob --routines --triggers --events "$DBNAME" ;;
+  config)      cmd_config ;;
+  compose)     cat /usr/share/dockerweb/docker-compose.yml ;;
+  env-example) cat /usr/share/dockerweb/env.example ;;
+  version)     cat /usr/share/dockerweb/build-info 2>/dev/null || echo unbekannt; php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;' ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

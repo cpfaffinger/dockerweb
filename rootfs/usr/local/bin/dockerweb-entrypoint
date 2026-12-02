@@ -1,0 +1,266 @@
+#!/bin/bash
+# dockerweb-entrypoint – erzeugt beim Start die Laufzeit-Konfiguration aus Umgebungsvariablen
+# und startet dann das eigentliche Kommando (Standard: apache2-foreground).
+#
+#   DOCKERWEB_PROFILE=prd|dev   waehlt die Vorgaben, jede Einzelvariable ueberschreibt sie.
+#   Leere Variablen (VAR=) zaehlen als "nicht gesetzt" -> Vorgabe des Profils.
+#
+# Erzeugte Dateien:
+#   /usr/local/etc/php/conf.d/zz-dockerweb.ini      PHP-Laufzeitwerte
+#   /etc/apache2/conf-enabled/99-dockerweb.conf     Apache-Laufzeitwerte
+#   /etc/msmtprc                                    Mail-Relay
+#   /run/dockerweb/settings                         Uebersicht fuer "dockerweb config"
+set -euo pipefail
+
+RENDER_ONLY=0
+if [ "${1:-}" = "--render-only" ]; then RENDER_ONLY=1; shift; fi
+
+PROFILE="${DOCKERWEB_PROFILE:-prd}"
+case "$PROFILE" in
+  prd|dev) ;;
+  *) echo "dockerweb: DOCKERWEB_PROFILE='$PROFILE' ist ungueltig (erlaubt: prd, dev)" >&2; exit 1 ;;
+esac
+
+SUMMARY=()
+
+# def VAR prd-Wert dev-Wert  -> setzt VAR auf die Profil-Vorgabe, wenn leer/ungesetzt
+def() {
+  local var=$1 prd=$2 dev=$3
+  if [ -z "${!var:-}" ]; then
+    if [ "$PROFILE" = dev ]; then printf -v "$var" '%s' "$dev"; else printf -v "$var" '%s' "$prd"; fi
+  fi
+  export "${var?}"
+  SUMMARY+=("$var=${!var}")
+}
+
+bool01() { case "${1,,}" in 1|on|true|yes) echo 1 ;; *) echo 0 ;; esac; }
+onoff()  { case "${1,,}" in 1|on|true|yes) echo On ;; *) echo Off ;; esac; }
+# "\n" in .env-Werten wird zu echten Zeilenumbruechen
+unescape() { printf '%b' "$1"; }
+
+# ---------------------------------------------------------------- allgemein
+def TZ                    "Europe/Vienna"       "Europe/Vienna"
+if [ -f "/usr/share/zoneinfo/$TZ" ]; then
+  ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime && echo "$TZ" > /etc/timezone
+fi
+
+# ---------------------------------------------------------------- PHP
+#   Variable                              ini-Schluessel                        prd                 dev
+PHP_MAP=(
+  "PHP_MEMORY_LIMIT                       memory_limit                          1G                  256M"
+  "PHP_MAX_EXECUTION_TIME                 max_execution_time                    30                  120"
+  "PHP_MAX_INPUT_TIME                     max_input_time                        -1                  -1"
+  "PHP_MAX_INPUT_VARS                     max_input_vars                        1000                1000"
+  "PHP_POST_MAX_SIZE                      post_max_size                         200M                200M"
+  "PHP_UPLOAD_MAX_FILESIZE                upload_max_filesize                   200M                200M"
+  "PHP_MAX_FILE_UPLOADS                   max_file_uploads                      20                  20"
+  "PHP_DISPLAY_ERRORS                     display_errors                        Off                 On"
+  "PHP_DISPLAY_STARTUP_ERRORS             display_startup_errors                Off                 On"
+  "PHP_HTML_ERRORS                        html_errors                           On                  On"
+  "PHP_LOG_ERRORS                         log_errors                            On                  On"
+  "PHP_SHORT_OPEN_TAG                     short_open_tag                        On                  On"
+  "PHP_OUTPUT_BUFFERING                   output_buffering                      4096                4096"
+  "PHP_DEFAULT_SOCKET_TIMEOUT             default_socket_timeout                60                  60"
+  "PHP_REALPATH_CACHE_SIZE                realpath_cache_size                   4096k               4096k"
+  "PHP_REALPATH_CACHE_TTL                 realpath_cache_ttl                    86400               120"
+  "PHP_EXCEPTION_IGNORE_ARGS              zend.exception_ignore_args            On                  Off"
+  "PHP_EXCEPTION_STRING_PARAM_MAX_LEN     zend.exception_string_param_max_len   0                   15"
+  "PHP_ZEND_ASSERTIONS                    zend.assertions                       -1                  1"
+  "PHP_SESSION_NAME                       session.name                          SESSID              SESSID"
+  "PHP_SESSION_COOKIE_SECURE              session.cookie_secure                 1                   0"
+  "PHP_SESSION_COOKIE_SAMESITE            session.cookie_samesite               Lax                 Lax"
+  "PHP_SESSION_COOKIE_LIFETIME            session.cookie_lifetime               0                   0"
+  "PHP_SESSION_GC_MAXLIFETIME             session.gc_maxlifetime                1440                1440"
+  "PHP_SESSION_GC_DIVISOR                 session.gc_divisor                    100                 1000"
+  "PHP_OPCACHE_ENABLE                     opcache.enable                        1                   0"
+  "PHP_OPCACHE_ENABLE_CLI                 opcache.enable_cli                    1                   0"
+  "PHP_OPCACHE_VALIDATE_TIMESTAMPS        opcache.validate_timestamps           0                   1"
+  "PHP_OPCACHE_REVALIDATE_FREQ            opcache.revalidate_freq               0                   0"
+  "PHP_OPCACHE_MEMORY_CONSUMPTION         opcache.memory_consumption            256                 256"
+  "PHP_OPCACHE_INTERNED_STRINGS_BUFFER    opcache.interned_strings_buffer       16                  16"
+  "PHP_OPCACHE_MAX_ACCELERATED_FILES      opcache.max_accelerated_files         20000               20000"
+  "PHP_OPCACHE_MAX_WASTED_PERCENTAGE      opcache.max_wasted_percentage         10                  10"
+  "PHP_OPCACHE_JIT                        opcache.jit                           function            disable"
+  "PHP_OPCACHE_JIT_BUFFER_SIZE            opcache.jit_buffer_size               64M                 0"
+)
+def PHP_ERROR_REPORTING   "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED" "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED"
+def PHP_DATE_TIMEZONE     "$TZ" "$TZ"
+def PHP_SESSION_SAVE_PATH "/var/lib/php/sessions" "/var/lib/php/sessions"
+
+PHP_INI=/usr/local/etc/php/conf.d/zz-dockerweb.ini
+{
+  echo "; erzeugt von dockerweb-entrypoint ($(date -Is)), Profil $PROFILE – nicht von Hand aendern"
+  for row in "${PHP_MAP[@]}"; do
+    read -r var key prd dev <<<"$row"
+    def "$var" "$prd" "$dev"
+    echo "$key = ${!var}"
+  done
+  echo "error_reporting = $PHP_ERROR_REPORTING"
+  echo "date.timezone = \"$PHP_DATE_TIMEZONE\""
+  echo "session.save_path = \"$PHP_SESSION_SAVE_PATH\""
+  echo 'sendmail_path = "/usr/sbin/sendmail -i -t"'
+  if [ -n "${PHP_INI_EXTRA:-}" ]; then
+    echo "; PHP_INI_EXTRA"
+    unescape "$PHP_INI_EXTRA"; echo
+    SUMMARY+=("PHP_INI_EXTRA=(gesetzt)")
+  fi
+} > "$PHP_INI"
+mkdir -p "$PHP_SESSION_SAVE_PATH" && chmod 1777 "$PHP_SESSION_SAVE_PATH" 2>/dev/null || true
+rm -f /usr/local/etc/php/conf.d/php-sendmail.ini
+
+# ---------------------------------------------------------------- Mail (msmtp)
+def MAIL_RELAY_HOST "host.docker.internal" "host.docker.internal"
+def MAIL_RELAY_PORT "25" "25"
+def MAIL_FROM       "noreply@gleesh.net" "noreply@gleesh.net"
+printf 'defaults\nauth off\ntls off\nlogfile /proc/self/fd/2\nhost %s\nport %s\nfrom %s\naccount default\n' \
+  "$MAIL_RELAY_HOST" "$MAIL_RELAY_PORT" "$MAIL_FROM" > /etc/msmtprc
+chmod 0644 /etc/msmtprc
+
+# ---------------------------------------------------------------- Apache
+def APACHE_ALLOW_OVERRIDE             "All"   "All"
+def APACHE_START_SERVERS              "3"     "2"
+def APACHE_MIN_SPARE_SERVERS          "3"     "2"
+def APACHE_MAX_SPARE_SERVERS          "8"     "6"
+def APACHE_MAX_REQUEST_WORKERS        "32"    "40"
+def APACHE_MAX_CONNECTIONS_PER_CHILD  "1000"  "100"
+def APACHE_KEEPALIVE                  "On"    "On"
+def APACHE_KEEPALIVE_TIMEOUT          "2"     "2"
+def APACHE_MAX_KEEPALIVE_REQUESTS     "100"   "100"
+def APACHE_TIMEOUT                    "300"   "300"
+def APACHE_LOG_LEVEL                  "warn"  "info"
+def APACHE_ACCESS_LOG_FORMAT          "standard" "extended"
+def APACHE_ERROR_LOG_VERBOSE          "0"     "1"
+def APACHE_SECURITY_HEADERS           "1"     "1"
+def APACHE_FRAME_OPTIONS              "SAMEORIGIN" "SAMEORIGIN"
+def APACHE_DEFLATE                    "1"     "0"
+def APACHE_EXPIRES                    "1"     "0"
+for v in APACHE_HSTS APACHE_REFERRER_POLICY APACHE_PERMISSIONS_POLICY APACHE_TRUSTED_PROXIES_EXTRA APACHE_EXTRA_CONF; do
+  [ -n "${!v:-}" ] && SUMMARY+=("$v=${!v}")
+done
+
+APACHE_CONF=/etc/apache2/conf-enabled/99-dockerweb.conf
+{
+cat <<EOF
+# erzeugt von dockerweb-entrypoint, Profil $PROFILE – nicht von Hand aendern
+
+<Directory /var/www/html/>
+	Options -Indexes +FollowSymLinks
+	AllowOverride $APACHE_ALLOW_OVERRIDE
+	Require all granted
+</Directory>
+
+ServerName localhost
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+Timeout $APACHE_TIMEOUT
+LogLevel $APACHE_LOG_LEVEL
+
+<DirectoryMatch "/\.(svn|git|hg|idea)">
+	Require all denied
+</DirectoryMatch>
+<FilesMatch "^composer">
+	Require all denied
+</FilesMatch>
+
+KeepAlive $(onoff "$APACHE_KEEPALIVE")
+KeepAliveTimeout $APACHE_KEEPALIVE_TIMEOUT
+MaxKeepAliveRequests $APACHE_MAX_KEEPALIVE_REQUESTS
+
+<IfModule mpm_prefork_module>
+	StartServers             $APACHE_START_SERVERS
+	MinSpareServers          $APACHE_MIN_SPARE_SERVERS
+	MaxSpareServers          $APACHE_MAX_SPARE_SERVERS
+	MaxRequestWorkers        $APACHE_MAX_REQUEST_WORKERS
+	MaxConnectionsPerChild   $APACHE_MAX_CONNECTIONS_PER_CHILD
+</IfModule>
+
+# Echte Client-IP hinter nginx und Cloudflare (mod_remoteip wertet X-Forwarded-For von rechts aus)
+RemoteIPHeader X-Forwarded-For
+RemoteIPInternalProxy 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1 fc00::/7 fe80::/10
+# Cloudflare, https://www.cloudflare.com/ips/
+RemoteIPTrustedProxy 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 104.16.0.0/13 104.24.0.0/14 108.162.192.0/18
+RemoteIPTrustedProxy 131.0.72.0/22 141.101.64.0/18 162.158.0.0/15 172.64.0.0/13 173.245.48.0/20 188.114.96.0/20
+RemoteIPTrustedProxy 190.93.240.0/20 197.234.240.0/22 198.41.128.0/17
+RemoteIPTrustedProxy 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+EOF
+[ -n "${APACHE_TRUSTED_PROXIES_EXTRA:-}" ] && echo "RemoteIPTrustedProxy ${APACHE_TRUSTED_PROXIES_EXTRA//,/ }"
+echo
+if [ "$APACHE_ACCESS_LOG_FORMAT" = "extended" ]; then
+  # %{c}a = direkter Gegenueber (Proxy), %D = Dauer in Mikrosekunden
+  echo 'LogFormat "%a (via %{c}a) %l %u %t \"%r\" %>s %O %Dus \"%{Referer}i\" \"%{User-Agent}i\"" combined'
+else
+  echo 'LogFormat "%a %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\"" combined'
+fi
+echo 'LogFormat "%a %l %u %t \"%r\" %>s %O" common'
+if [ "$(bool01 "$APACHE_ERROR_LOG_VERBOSE")" = 1 ]; then
+  echo 'ErrorLogFormat "[%{u}t] [%-m:%l] [pid %P:tid %T] [client %a] %M , referer %{Referer}i"'
+fi
+echo
+if [ "$(bool01 "$APACHE_SECURITY_HEADERS")" = 1 ]; then
+  echo '<IfModule mod_headers.c>'
+  echo '	Header set X-Content-Type-Options "nosniff"'
+  echo "	Header set X-Frame-Options \"$APACHE_FRAME_OPTIONS\""
+  [ -n "${APACHE_HSTS:-}" ] && echo "	Header always set Strict-Transport-Security \"$APACHE_HSTS\""
+  [ -n "${APACHE_REFERRER_POLICY:-}" ] && echo "	Header always set Referrer-Policy \"$APACHE_REFERRER_POLICY\""
+  [ -n "${APACHE_PERMISSIONS_POLICY:-}" ] && echo "	Header always set Permissions-Policy \"$APACHE_PERMISSIONS_POLICY\""
+  echo '</IfModule>'
+fi
+if [ "$(bool01 "$APACHE_DEFLATE")" = 1 ]; then
+cat <<'EOF'
+<IfModule mod_deflate.c>
+	AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css \
+		text/javascript application/javascript application/x-javascript \
+		application/json application/xml application/rss+xml image/svg+xml application/wasm
+	SetEnvIfNoCase Request_URI \.(?:gif|jpe?g|png|webp|avif|ico|zip|gz|bz2|rar|7z|mp4|mp3|woff2?)$ no-gzip dont-vary
+</IfModule>
+EOF
+fi
+if [ "$(bool01 "$APACHE_EXPIRES")" = 1 ]; then
+cat <<'EOF'
+<IfModule mod_expires.c>
+	ExpiresActive On
+	ExpiresByType text/css "access plus 1 month"
+	ExpiresByType application/javascript "access plus 1 month"
+	ExpiresByType text/javascript "access plus 1 month"
+	ExpiresByType image/gif "access plus 1 month"
+	ExpiresByType image/jpeg "access plus 1 month"
+	ExpiresByType image/png "access plus 1 month"
+	ExpiresByType image/webp "access plus 1 month"
+	ExpiresByType image/avif "access plus 1 month"
+	ExpiresByType image/svg+xml "access plus 1 month"
+	ExpiresByType image/x-icon "access plus 1 year"
+	ExpiresByType font/woff2 "access plus 1 year"
+</IfModule>
+EOF
+fi
+if [ -n "${APACHE_EXTRA_CONF:-}" ]; then
+  echo "# APACHE_EXTRA_CONF"
+  unescape "$APACHE_EXTRA_CONF"; echo
+fi
+} > "$APACHE_CONF"
+# alte, per Datei gemountete Override-Konfiguration nicht doppelt laden
+rm -f /etc/apache2/conf-enabled/99-apache2_override.conf 2>/dev/null || true
+
+# ---------------------------------------------------------------- Startwerte fuer die App
+# STARTUP_EPOCH_VARS="A B": jede genannte Variable bekommt beim Start den Unix-Zeitstempel
+# (z. B. PASSWORDSH_ASSET_VERSION fuer Cache-Busting).
+if [ -n "${STARTUP_EPOCH_VARS:-}" ]; then
+  now=$(date +%s)
+  for v in ${STARTUP_EPOCH_VARS//,/ }; do
+    [[ "$v" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "dockerweb: STARTUP_EPOCH_VARS: ungueltiger Name '$v'" >&2; exit 1; }
+    export "$v=$now"; SUMMARY+=("$v=$now (Startzeit)")
+  done
+fi
+
+mkdir -p /run/dockerweb
+{
+  echo "DOCKERWEB_PROFILE=$PROFILE"
+  echo "DOCKERWEB_IMAGE_BUILD=$(cat /usr/share/dockerweb/build-info 2>/dev/null || echo unbekannt)"
+  printf '%s\n' "${SUMMARY[@]}"
+} > /run/dockerweb/settings
+
+[ "$RENDER_ONLY" = 1 ] && exit 0
+
+if [ "$#" -eq 0 ]; then set -- apache2-foreground; fi
+exec "$@"
