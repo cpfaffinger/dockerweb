@@ -18,6 +18,9 @@ etc/systemd/system/dockerweb-update.service:0644
 etc/systemd/system/dockerweb-update.timer:0644
 etc/dockerweb/update.conf.example:0644"
 
+first=1; [ -f /etc/systemd/system/dockerweb-update.timer ] && first=0
+timer_state=$(systemctl is-enabled dockerweb-update.timer 2>/dev/null || true)
+
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 while IFS=: read -r f mode; do
   if [ -n "$here" ] && [ -f "$here/$f" ]; then cp "$here/$f" "$tmp/file"
@@ -29,10 +32,11 @@ done <<<"$FILES"
 
 bash -n /usr/local/sbin/dockerweb-update
 systemctl daemon-reload
-# A host that runs dockerweb-update from its own scheduler masks the timer; leave it that way.
-if [ "$(systemctl is-enabled dockerweb-update.timer 2>/dev/null)" = masked ]; then
-  echo "dockerweb-update.timer is masked, not enabled (dockerweb-update is run by another scheduler)"
-else
+# First install: enable the timer. Update: keep its state, so a host that runs dockerweb-update
+# from its own scheduler (timer disabled) stays that way.
+if [ "$first" = 1 ] || [ "$timer_state" = enabled ]; then
   systemctl enable --now dockerweb-update.timer
   systemctl list-timers dockerweb-update.timer --no-pager | sed -n 2p
+else
+  echo "dockerweb-update.timer stays $timer_state (dockerweb-update is run by another scheduler)"
 fi
