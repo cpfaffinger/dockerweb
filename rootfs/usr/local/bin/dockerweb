@@ -40,7 +40,13 @@ facility() {
 }
 
 # Owner and permissions in the webroot. Only touches entries that differ; does not follow symlinks.
+# restore, wipe and fix-perms write into the webroot; WEBROOT_MODE=ro mounts it read-only
+need_rw_webroot() {
+  [ -w "$WEBROOT" ] || die "the webroot is mounted read-only (WEBROOT_MODE=ro), $1 is not possible"
+}
+
 fix_perms() {
+  need_rw_webroot fix-perms
   local owner=${WEBROOT_OWNER:-33:33} dmode=${WEBROOT_DIR_MODE:-770} fmode=${WEBROOT_FILE_MODE:-770}
   [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || die "WEBROOT_OWNER='$owner' must be uid:gid"
   [[ "$dmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_DIR_MODE='$dmode' is not an octal value"
@@ -73,6 +79,7 @@ cmd_save() {
 
 cmd_restore() {
   need_db
+  need_rw_webroot restore
   local f; f=$(facility "${1:-0}")
   [ -d "$BACKUPS/webroot.backup$f" ] || die "$BACKUPS/webroot.backup$f does not exist"
   [ -f "$BACKUPS/backup$f.sql" ] || die "$BACKUPS/backup$f.sql does not exist"
@@ -111,6 +118,7 @@ cmd_wipe() {
   local s=${STAGE:-}
   [ "${s^^}" = DEV ] || die "wipe is only allowed on stages with STAGE=DEV (here: STAGE='${STAGE:-}')"
   need_db
+  need_rw_webroot wipe
   if [ "${1:-}" != "--yes" ]; then
     [ -t 0 ] || die "wipe without a terminal requires --yes"
     echo "!!! WARNING: deletes all tables in $DBNAME and the whole webroot !!!"

@@ -167,6 +167,7 @@ is blocked (403). To include the app: `HEALTHCHECK_PATH=/` (or your own status p
 | `WEBROOT_FILE_MODE` | `770` | files |
 | `WEBROOT_FIX_PERMS` | `off` | `start`: align in the background on container start |
 | `WEBROOT_UMASK` | empty (0022) | umask for Apache/PHP, e.g. `0007` |
+| `WEBROOT_MODE` | `rw` | `ro` mounts the webroot read-only: the app cannot change its own code. `save` still works; `restore`, `wipe` and `fix-perms` refuse. Takes effect on `docker compose up -d`. |
 
 `dockerweb fix-perms` only touches entries that differ and does not follow symlinks. `restore` runs it by itself.
 Files created by a cron job via `docker exec web_<stage> php …` belong to root; with

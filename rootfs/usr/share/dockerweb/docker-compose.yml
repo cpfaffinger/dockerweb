@@ -20,7 +20,9 @@ services:
     ports:
       - 127.0.0.1:280${STAGEID}:80
     volumes:
-      - ./webroot:/var/www/html
+      # WEBROOT_MODE=ro mounts the code read-only (the app cannot change itself; save works,
+      # restore/wipe/fix-perms refuse).
+      - ./webroot:/var/www/html:${WEBROOT_MODE:-rw}
       - ./backups:/var/www/backups
       # Sessions deliberately in RAM only: never on disk, never in a backup.
       # Consequence: every restart (including image updates) logs out all users.

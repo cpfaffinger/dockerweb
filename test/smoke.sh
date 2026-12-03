@@ -39,6 +39,10 @@ curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^server: apache\s*$' || 
 docker exec dw-smoke dockerweb config >/dev/null || fail "dockerweb config"
 docker exec dw-smoke dockerweb version
 docker exec dw-smoke dockerweb compose | grep -qE 'ghcr.io/cpfaffinger/dockerweb:\$\{DOCKERWEB_TAG:-php[0-9]+\}' || fail "compose template missing or without series tag"
+docker exec dw-smoke dockerweb compose | grep -qF './webroot:/var/www/html:${WEBROOT_MODE:-rw}' || fail "compose template without WEBROOT_MODE"
+out=$(docker exec dw-smoke dockerweb fix-perms 2>&1) && fail "fix-perms on a read-only webroot succeeded"
+grep -q 'mounted read-only' <<<"$out" || fail "fix-perms read-only: wrong message: $out"
+if docker run --rm -e WEBROOT_MODE=xyz "$IMG" true 2>/dev/null; then fail "invalid WEBROOT_MODE was accepted"; fi
 docker exec dw-smoke bash -c 'command -v mariadb-dump msmtp tesseract ocrmypdf pdftk gs snmpget' >/dev/null || fail "tools missing"
 docker exec dw-smoke apache2ctl -t 2>&1 | grep -q 'Syntax OK' || fail "Apache configuration"
 docker exec dw-smoke apache2ctl -k graceful || fail "graceful"

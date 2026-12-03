@@ -63,7 +63,11 @@ unescape() { printf '%b' "$1"; }
 # ---------------------------------------------------------------- general
 ENVOUT+=("DOCKERWEB_PROFILE=$PROFILE")
 section "Container (used by docker-compose.yml and the host updater)"
-for v in DOCKERWEB_TAG CONTAINER_HOSTNAME MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH DOCKERWEB_AUTOUPDATE DOCKERWEB_UPDATE_MIN_AGE; do opt "$v"; done
+for v in DOCKERWEB_TAG CONTAINER_HOSTNAME MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH WEBROOT_MODE DOCKERWEB_AUTOUPDATE DOCKERWEB_UPDATE_MIN_AGE; do opt "$v"; done
+case "${WEBROOT_MODE:-rw}" in
+  rw|ro) ;;
+  *) echo "dockerweb: WEBROOT_MODE='$WEBROOT_MODE' is invalid (rw, ro)" >&2; exit 1 ;;
+esac
 section "Database client (dockerweb save/restore/db)"
 for v in DBPORT DB_SSL_VERIFY DB_CLIENT_OPTS; do opt "$v"; done
 section "General"
@@ -421,8 +425,10 @@ chmod 0600 /run/dockerweb/env
 
 case "${WEBROOT_FIX_PERMS,,}" in
   start|1|on|yes|true)
-    if [ -d /var/www/html ]; then
+    if [ -d /var/www/html ] && [ -w /var/www/html ]; then
       ( dockerweb fix-perms 2>&1 | sed 's/^/dockerweb fix-perms: /' >&2 ) &
+    elif [ -d /var/www/html ]; then
+      echo "dockerweb: webroot is read-only, WEBROOT_FIX_PERMS=start skipped" >&2
     fi ;;
 esac
 [ -n "${WEBROOT_UMASK:-}" ] && umask "$WEBROOT_UMASK"
