@@ -1,5 +1,5 @@
-# Minimaler SMTP-Empfaenger fuer den Rauchtest: protokolliert Befehle, Anmeldung und Nachricht,
-# nimmt alles an. Aufruf: smtpsink.py <port> <logdatei>
+# Minimal SMTP receiver for the smoke test: logs commands, authentication and message, accepts
+# everything. Usage: smtpsink.py <port> <logfile>
 import base64
 import socketserver
 import sys

@@ -1,4 +1,5 @@
 <?php
-// Healthcheck von dockerweb: prueft Apache und PHP, nicht die App (dafuer HEALTHCHECK_PATH=/ setzen).
+// dockerweb health check: checks Apache and PHP, not the app (set HEALTHCHECK_PATH=/ for that).
 header("Cache-Control: no-store");
-echo "ok\n";
+echo "ok
+";

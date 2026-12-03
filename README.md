@@ -1,257 +1,257 @@
 # dockerweb
 
-PHP 8.5 mit Apache (mod_php, prefork) als fertig gebautes Image für die PulseOne-Stages.
-Es ersetzt das bisherige Schema, bei dem jede Stage ihr eigenes Image am Server gebaut und
-`php.ini`, Apache-Override sowie `save.sh`/`restore.sh` als Dateien im Stage-Ordner hatte.
+PHP 8.5 with Apache (mod_php, prefork) as a prebuilt multi-arch image (`linux/amd64`, `linux/arm64`).
+One image for many PHP sites ("stages") on a host: everything site specific lives in a `.env` file next to a
+`docker-compose.yml` that is identical for all stages. Nothing is built on the servers.
 
 ```
-ghcr.io/cpfaffinger/dockerweb:8.5      # immer das aktuelle Image für PHP 8.5
+ghcr.io/cpfaffinger/dockerweb:8.5
 ```
 
-Das Image ist öffentlich und enthält keine Geheimnisse. Zugangsdaten stehen weiter in der `.env` der Stage.
+## What is in the image
 
-## Was im Image steckt
+- `php:8.5-apache` (Debian trixie) with the extensions bcmath, bz2, exif, ffi, gd (freetype, jpeg, webp, xpm,
+  avif), gettext, intl, mysqli, pdo_mysql, pdo_pgsql, pgsql, snmp, soap, sockets, zip, plus the built-in
+  mbstring, iconv, simplexml, fileinfo and OPcache.
+- Tools: mariadb-client, msmtp (mail relay), Ghostscript, pdftk, poppler, tesseract (deu, eng), ocrmypdf,
+  unpaper, img2pdf, SNMP tools.
+- A base `php.ini`; all runtime values are rendered from environment variables on every start.
+- Apache: `ServerTokens Prod`, no signature, no `TRACE`, `.git`/`.svn`/`.idea` and hidden files blocked,
+  `mod_remoteip` with the Cloudflare ranges, security headers, deflate and expires.
+- Logs to stdout/stderr (`docker logs`), health check on `http://localhost/dockerweb-health`.
+- The `dockerweb` command for backups, restore, permissions and database access.
+- The host updater (`dockerweb host-files`), see [Automatic updates](#automatic-updates).
 
-- Basis `php:8.5-apache` (Debian), Systempakete aktualisiert
-- PHP-Erweiterungen: bcmath, bz2, exif, ffi, gd (freetype, jpeg, webp, xpm, avif), gettext, intl,
-  mysqli, pdo_mysql, pdo_pgsql, pgsql, snmp, soap, sockets, zip, dazu aus der Basis curl,
-  mbstring, iconv, simplexml, fileinfo und OPcache. Das ist die Vereinigung aus der bisherigen
-  prd- und dev-Vorlage.
-- Werkzeuge: mariadb-client, msmtp (Mail-Relay), Ghostscript, pdftk, poppler, tesseract (deu, eng),
-  ocrmypdf, unpaper, img2pdf, snmp
-- Basis-`php.ini` aus `_template_php85_prd`
-- Apache-Konfiguration: Echte Client-IP hinter nginx und Cloudflare (mod_remoteip), Security-Header,
-  Sperre für `.git`/`.svn`/`.idea`/`composer*`, deflate, expires
-- Logs auf stdout/stderr (`docker logs`), Healthcheck auf `http://localhost/dockerweb-health` (siehe unten)
-- Werkzeug `dockerweb` für Sicherung, Wiederherstellung und Diagnose
-
-## Stage-Ordner
+## A stage directory
 
 ```
 /home/dockerweb/<stage>/
-  docker-compose.yml   # für alle Stages gleich: docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose
-  .env                 # alles Stage-Spezifische
+  docker-compose.yml   # identical for all stages: docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose
+  .env                 # everything stage specific
   webroot/             # -> /var/www/html (33:33)
   backups/             # -> /var/www/backups (backup<N>.sql, webroot.backup<N>/)
+  docker-compose.override.yml   # optional, only for special cases (e.g. a read-only webroot)
 ```
 
-Die Unit `dockerweb@<stage>.service` bleibt unverändert, ebenso Port `280<STAGEID>`, der Containername
-`web_<STAGENAME>` und die Crons (`docker exec web_<stage> …`).
+The container is called `web_<STAGENAME>` and listens on `127.0.0.1:280<STAGEID>`, so the range
+28000–28099 belongs to dockerweb stages; other services on the host should use a different range.
+A reverse proxy (nginx) on the host terminates TLS and forwards to that port. The compose file expects an
+external Docker network `dockerwebnetphp` (`docker network create dockerwebnetphp`).
 
-Es gibt kein `Dockerfile`, kein `config/` und keine `*.sh` mehr im Stage-Ordner.
+A systemd template unit is a convenient way to start stages:
 
-Neu in der `.env` ist `STAGE_HOSTNAME`, der öffentliche Hostname der Stage (z. B. `www.danceplus.at`).
-Daraus leitet das Image Mail-Absender, `EHLO` und Apache-`ServerName` ab, im Image steht keine Domain fest.
-Fehlt die Variable, rät der Container sie aus `STAGENAME` (`_` wird zu `.`) und schreibt eine Warnung ins Log.
-Das stimmt nicht, wenn der Hostname Bindestriche hat (`www_kapap_stpoelten_at`), deshalb bei der Umstellung setzen.
+```ini
+# /etc/systemd/system/dockerweb@.service
+[Unit]
+Description=dockerweb stage %i
+Requires=docker.service
+After=docker.service
 
-## Einstellungen über die .env
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/dockerweb/%i
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
+ExecStop=/usr/bin/docker compose down
 
-Alle Einstellungen mit Vorgaben stehen in [`rootfs/usr/share/dockerweb/env.example`](rootfs/usr/share/dockerweb/env.example),
-am Server auch über `docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb env-example`.
+[Install]
+WantedBy=multi-user.target
+```
 
-`DOCKERWEB_PROFILE` wählt die Vorgaben. Jede Einzelvariable überschreibt sie. Eine leere Variable (`VAR=`)
-bedeutet „Vorgabe des Profils“.
+## Configuration through the .env
 
-| Bereich | prd (Vorgabe) | dev |
+All settings with their defaults are in [`rootfs/usr/share/dockerweb/env.example`](rootfs/usr/share/dockerweb/env.example),
+also available as `docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb env-example`.
+
+`DOCKERWEB_PROFILE` selects the defaults, every single variable overrides them. An empty variable (`VAR=`)
+means "profile default".
+
+| Area | prd (default) | dev |
 |---|---|---|
-| Fehler anzeigen | aus | an, mit Startfehlern |
+| display errors | off | on, including startup errors |
 | `memory_limit` / `max_execution_time` | 1G / 30 s | 256M / 120 s |
-| OPcache | an, keine Zeitstempelprüfung, JIT `function` | aus |
-| Stacktraces | ohne Argumente | mit Argumenten (15 Zeichen) |
+| OPcache | on, no timestamp validation, JIT `function` | off |
+| stack traces | without arguments | with arguments (15 chars) |
 | `zend.assertions` | -1 | 1 |
-| `session.cookie_secure` | 1 | 0 (dev läuft über HTTP) |
-| Apache-Worker (Start/MinSpare/MaxSpare/Max/PerChild) | 3/3/8/32/1000 | 2/2/6/40/100 |
-| Access-Log | Standard | mit Proxy-IP und Dauer |
-| LogLevel / ausführliches Error-Log | warn / nein | info / ja |
-| deflate und expires | an | aus |
+| `session.cookie_secure` | 1 | 0 (dev often runs over HTTP) |
+| Apache workers (start/min spare/max spare/max/per child) | 3/3/8/32/1000 | 2/2/6/40/100 |
+| access log | standard | with proxy IP and duration |
+| LogLevel / verbose error log | warn / no | info / yes |
+| deflate and expires | on | off |
 
-Für beide Profile gleich: `expose_php` aus, Sessions mit `use_strict_mode` und `httponly`,
-`Referrer-Policy: strict-origin-when-cross-origin`, gesperrt sind versteckte Dateien (`.env`, `.user.ini`, `.git/` …)
-und liegengebliebene Dumps und Sicherungen (`*.sql`, `*.bak`, `*.old`, `*~`). Abschalten mit `APACHE_DENY_SENSITIVE=0`.
+The same in both profiles: `expose_php` off, sessions with `use_strict_mode` and `httponly`,
+`Referrer-Policy: strict-origin-when-cross-origin`, blocked hidden files (`.env`, `.user.ini`, `.git/` …) and
+leftover dumps and backups (`*.sql`, `*.bak`, `*.old`, `*~`). Disable the latter with `APACHE_DENY_SENSITIVE=0`.
 
-### Absichtlich so
+`PHP_INI_EXTRA` and `APACHE_EXTRA_CONF` take any further lines (separate lines with `\n`).
+`STARTUP_EPOCH_VARS=ASSET_VERSION` sets the listed variables to the start time (cache busting).
+Every other variable in the `.env` is passed to the container as well and can be read with `getenv()`.
 
-**OPcache ohne Zeitstempelprüfung (prd).** `PHP_OPCACHE_VALIDATE_TIMESTAMPS=0` sorgt dafür, dass PHP den Code
-einmal lädt und danach nicht mehr auf die Dateien schaut. Eine kompromittierte App kann ihren eigenen Code zur
-Laufzeit zwar auf der Platte überschreiben, ausgeführt wird aber weiter der geladene Stand. Ein Code-Deploy
-wird deshalb erst nach einem Reload wirksam:
-
-```bash
-docker exec web_<stage> apache2ctl -k graceful   # oder: systemctl restart dockerweb@<stage>
-```
-
-`dockerweb restore` macht das selbst. Im dev-Profil ist der OPcache aus, dort wirken Änderungen sofort.
-Nicht auf `1` stellen, nur um sich den Reload nach dem Deploy zu sparen.
-
-**Sessions im RAM.** `/var/lib/php/sessions` ist ein tmpfs (siehe `docker-compose.yml`). Sessions liegen damit
-nie auf der Platte, landen in keiner Sicherung und sind nach einem Neustart des Containers weg. Das heißt: Jeder
-Neustart, auch das Update auf ein neues Image, meldet alle Benutzer der Stage ab. Updates deshalb zu ruhigen
-Zeiten einspielen.
-
-Bisherige Sonderfälle als `.env`-Zeilen:
-
-| Stage | bisher | jetzt |
-|---|---|---|
-| gvt.gleesh.net (oracle0) | `php.ini`: `opcache.jit=disable`, `jit_buffer_size=0` | `PHP_OPCACHE_JIT=disable` und `PHP_OPCACHE_JIT_BUFFER_SIZE=0` |
-| www.danceplus.at (cweb3) | `php.ini`: `max_input_vars = 10000` | `PHP_MAX_INPUT_VARS=10000` |
-| www.password.sh (oracle0) | eigenes `command:` mit `PASSWORDSH_ASSET_VERSION=$(date +%s)` | `STARTUP_EPOCH_VARS=PASSWORDSH_ASSET_VERSION`, dazu `SHM_SIZE=256m`, `MEM_LIMIT=0` |
-| CDN-/static-Stages | zusätzliche `environment:`-Zeilen in der Compose-Datei | stehen schon in der `.env`, die jetzt ganz in den Container geht |
-| dev1 | eigene Vorlage `_template_php85_dev` | `DOCKERWEB_PROFILE=dev`, `MEM_LIMIT=0`, `SHM_SIZE=256m` |
-
-Mit `PHP_INI_EXTRA` und `APACHE_EXTRA_CONF` lassen sich beliebige weitere Zeilen setzen (Zeilen mit `\n` trennen).
-
-Wirksame Werte anzeigen:
+Show the effective values:
 
 ```bash
-docker exec web_<stage> dockerweb config   # kurz: gesetzte Werte und wichtige ini-Werte
-docker exec web_<stage> dockerweb env      # alle Variablen mit wirksamem Wert, als .env verwendbar
+docker exec web_<stage> dockerweb config   # short: set values and important ini values
+docker exec web_<stage> dockerweb env      # all variables with their effective value, usable as .env
 ```
 
-`dockerweb env` listet auch die optionalen Variablen ohne Wert. Passwörter erscheinen nur als `***`.
+`dockerweb env` also lists the optional variables without a value. Passwords are shown as `***`.
 
-## Mail
+### On purpose
 
-PHP `mail()` geht über msmtp (`/usr/sbin/sendmail`). Vorgabe wie bisher: Postfix am Host
-(`host.docker.internal:25`), ohne TLS und Anmeldung.
+**OPcache without timestamp validation (prd).** With `PHP_OPCACHE_VALIDATE_TIMESTAMPS=0` PHP loads the code once
+and does not look at the files again. A compromised app may overwrite its own code on disk, but the loaded
+version keeps running. A code deployment therefore takes effect only after a reload:
 
-Absender: Umschlag und `From:`-Header sind `MAIL_FROM`, nicht `www-data@localhost`. Die Vorgabe wird aus
-`STAGE_HOSTNAME` gebaut:
+```bash
+docker exec web_<stage> apache2ctl -k graceful   # or: systemctl restart dockerweb@<stage>
+```
 
-| Variable | Vorgabe | Beispiel `STAGE_HOSTNAME=www.danceplus.at` |
+`dockerweb restore` does that by itself. In the dev profile the OPcache is off, changes are live immediately.
+Do not set it to `1` just to skip the reload after a deployment.
+
+**Sessions in RAM.** `/var/lib/php/sessions` is a tmpfs (see `docker-compose.yml`). Sessions never touch the disk,
+never end up in a backup and are gone after a container restart. Every restart, including an image update,
+logs out all users of the stage. That is why updates run at night.
+
+## Host name and mail
+
+`STAGE_HOSTNAME` is the public host name of the stage (e.g. `www.example.com`). The image derives the mail
+sender, `EHLO` and Apache's `ServerName` from it; no domain is hard-coded. If it is missing, the container
+guesses it from `STAGENAME` (`_` becomes `.`) and logs a warning. That guess is wrong for host names with
+hyphens, so set it.
+
+PHP `mail()` goes through msmtp (`/usr/sbin/sendmail`). Default: the MTA on the docker host
+(`host.docker.internal:25`), without TLS and authentication.
+
+| Variable | Default | Example `STAGE_HOSTNAME=www.example.com` |
 |---|---|---|
-| `MAIL_DOMAIN` | Hostname ohne erstes Label, wenn er mindestens drei Labels hat | `danceplus.at` |
-| `MAIL_FROM` | `noreply@<MAIL_DOMAIN>` | `noreply@danceplus.at` |
-| `MAIL_HELO` | `STAGE_HOSTNAME` | `www.danceplus.at` |
+| `MAIL_DOMAIN` | host name without its first label if it has at least three labels | `example.com` |
+| `MAIL_FROM` | `noreply@<MAIL_DOMAIN>` | `noreply@example.com` |
+| `MAIL_HELO` | `STAGE_HOSTNAME` | `www.example.com` |
 
-`teststage.gleesh.net` ergibt `noreply@gleesh.net`, `ter-min.com` bleibt `noreply@ter-min.com`.
-Jede der drei Variablen lässt sich einzeln setzen. Setzt die App selbst einen `From:`-Header oder `-f`, gilt der
-der App. `MAIL_FROM_NAME` ergänzt einen Anzeigenamen.
+Envelope sender and `From:` header are `MAIL_FROM`, never `www-data@localhost`. If the app sets its own `From:`
+header or `-f`, the app wins. `MAIL_FROM_NAME` adds a display name. The sender domain must allow the mail
+server you send through (SPF, DKIM if needed).
 
-Wichtig für die Zustellung: Die Absender-Domain muss den Mailserver erlauben, über den verschickt wird (SPF, bei
-Bedarf DKIM am Postfix oder Smarthost). Bisher ging alles als `noreply@gleesh.net` raus. Wer für eine Domain
-noch keinen SPF-Eintrag hat, setzt bei der Umstellung vorerst `MAIL_FROM=noreply@gleesh.net`.
-
-Entfernter Smarthost statt Postfix am Host:
+A remote smarthost instead of the local MTA:
 
 ```ini
 MAIL_RELAY_HOST=smtp.example.com
 MAIL_RELAY_PORT=587
 MAIL_RELAY_TLS=starttls          # 465: on
 MAIL_RELAY_USER=web@example.com
-MAIL_RELAY_PASSWORD=geheim       # Sonderzeichen ohne Escapes, keine Anfuehrungszeichen noetig
-#MAIL_RELAY_AUTH=on              # oder plain, login, cram-md5 ...
+MAIL_RELAY_PASSWORD=secret       # special characters as they are, no quoting needed
+#MAIL_RELAY_AUTH=on              # or plain, login, cram-md5 ...
 #MAIL_RELAY_TLS_CERTCHECK=on
 ```
 
-Mit Passwort ist `/etc/msmtprc` nur für root und www-data lesbar, `dockerweb env` zeigt es als `***`.
-Ohne TLS schickt msmtp bei `MAIL_RELAY_AUTH=on` kein Passwort; der Container warnt dann beim Start.
-Fehler beim Versand stehen im Error-Log (`docker logs`). Ein Protokoll jeder Mail gibt es mit `MAIL_LOG=stdout`.
+With a password, `/etc/msmtprc` is readable by root and www-data only, and `dockerweb env` shows `***`.
+Without TLS msmtp does not send a password with `MAIL_RELAY_AUTH=on`; the container warns on start.
+Delivery errors go to the error log (`docker logs`). `MAIL_LOG=stdout` logs every mail.
 
-## Healthcheck
+## Health check
 
-Docker prüft alle 30 s `http://localhost/dockerweb-health`. Das ist eine kleine PHP-Datei im Image, nicht die App:
-Sie zeigt, ob Apache und PHP antworten, belastet die App nicht und steht nicht im Access-Log. Von außen ist sie
-gesperrt (403). Soll der Healthcheck die App mitprüfen: `HEALTHCHECK_PATH=/` (oder eine eigene Statusseite).
+Docker checks `http://localhost/dockerweb-health` every 30 s. It is a small PHP file in the image, not the app:
+it shows whether Apache and PHP answer, puts no load on the app and stays out of the access log. From outside it
+is blocked (403). To include the app: `HEALTHCHECK_PATH=/` (or your own status page).
 
-## Performance
+## Webroot permissions
 
-Schon eingestellt: OPcache mit 256 MB und JIT (prd), `realpath_cache` 4 MB / 24 h, `EnableSendfile On` für
-statische Dateien, deflate und expires (prd), kurzes KeepAlive (2 s) gegen belegte Worker, Healthcheck ohne App.
-
-Bewusst nicht gemacht:
-
-- Apache-Module abschalten (autoindex, negotiation, status …): spart pro Worker kaum Speicher, aber eine
-  `.htaccess` mit `IndexOptions` oder `Options +MultiViews` würde dann mit 500 abbrechen.
-- `opcache.enable_file_override`: `file_exists()` auf PHP-Dateien käme aus dem Cache. Kleiner Gewinn, kann
-  Apps verwirren, die Dateien zur Laufzeit anlegen und löschen. Bei Bedarf über `PHP_INI_EXTRA`.
-- php-fpm mit `mpm_event` statt mod_php mit prefork: der größte mögliche Schritt (weniger Speicher pro
-  Verbindung, Worker getrennt von PHP), aber ein anderer Aufbau. Eigenes Thema.
-
-Pro Stage sinnvoll: `APACHE_ALLOW_OVERRIDE=None`, wenn die App keine `.htaccess` braucht. Apache sucht dann
-nicht in jedem Ordner danach.
-
-## Rechte im Webroot
-
-Bisher lag auf jedem Host ein `fixWebrootChmod.sh`, das alle Webroots auf `33:33` und `770` gesetzt hat.
-Das macht jetzt der Container selbst, mit denselben Vorgaben:
-
-| Variable | Vorgabe | Bedeutung |
+| Variable | Default | Meaning |
 |---|---|---|
 | `WEBROOT_OWNER` | `33:33` | uid:gid (www-data) |
-| `WEBROOT_DIR_MODE` | `770` | Rechte der Ordner |
-| `WEBROOT_FILE_MODE` | `770` | Rechte der Dateien |
-| `WEBROOT_FIX_PERMS` | `off` | `start`: beim Containerstart im Hintergrund angleichen |
-| `WEBROOT_UMASK` | leer (0022) | Umask für Apache/PHP, z. B. `0007` |
+| `WEBROOT_DIR_MODE` | `770` | directories |
+| `WEBROOT_FILE_MODE` | `770` | files |
+| `WEBROOT_FIX_PERMS` | `off` | `start`: align in the background on container start |
+| `WEBROOT_UMASK` | empty (0022) | umask for Apache/PHP, e.g. `0007` |
 
-`dockerweb fix-perms` fasst nur abweichende Einträge an und folgt keinen Symlinks. `restore` ruft es danach selbst auf.
+`dockerweb fix-perms` only touches entries that differ and does not follow symlinks. `restore` runs it by itself.
+Files created by a cron job via `docker exec web_<stage> php …` belong to root; with
+`docker exec -u www-data web_<stage> php …` they get the right owner straight away.
 
-Dateien, die ein Cronjob per `docker exec web_<stage> php …` anlegt, gehören root. Mit
-`docker exec -u www-data web_<stage> php …` entstehen sie gleich mit dem richtigen Eigentümer.
-
-## Sicherung und Wiederherstellung
-
-Die bisherigen Skripte sind im Image:
+## Backup and restore
 
 ```bash
-docker exec web_<stage> dockerweb save 1        # statt ./save.sh 1
-docker exec web_<stage> dockerweb restore 1     # statt ./restore.sh 1
-docker exec web_<stage> dockerweb delete 1      # statt ./delete.sh 1
+docker exec web_<stage> dockerweb save 1        # database dump + webroot copy as backup 1
+docker exec web_<stage> dockerweb restore 1     # replace webroot, import database, reload Apache
+docker exec web_<stage> dockerweb delete 1
 docker exec web_<stage> dockerweb list
-docker exec -it web_<stage> dockerweb wipe      # nur bei STAGE=DEV; fragt nach, ohne Terminal nur mit --yes
-docker exec web_<stage> dockerweb fix-perms     # statt fixWebrootChmod.sh
-docker exec -it web_<stage> dockerweb db        # mariadb-Shell auf die Stage-DB
+docker exec -it web_<stage> dockerweb wipe      # STAGE=DEV only; asks, without a terminal only with --yes
+docker exec web_<stage> dockerweb fix-perms
+docker exec -it web_<stage> dockerweb db        # mariadb shell on the stage database
 ```
 
-Der Dump läuft mit `--single-transaction --quick --hex-blob --routines --triggers --events`.
-`restore` lädt Apache danach per graceful neu, damit ist der OPcache leer. Ein Neustart des Containers ist nicht nötig.
+The dump runs with `--single-transaction --quick --hex-blob --routines --triggers --events`. After `restore`
+Apache is reloaded gracefully, which also empties the OPcache; no container restart needed.
+`wipe` refuses to run unless the `.env` says `STAGE=DEV`; this cannot be switched off.
 
-## Updates
+## Image tags
 
-Die GitHub Action [`build.yml`](.github/workflows/build.yml) baut das Image
+The [GitHub Action](.github/workflows/build.yml) builds the image
 
-- bei jedem Push auf `main`,
-- alle 6 Stunden, wenn `php:8.5-apache` auf Docker Hub einen neuen Digest hat (neue PHP-Version
-  oder neues Debian-Basis-Image),
-- von Hand über „Run workflow“.
+- on every push to `main`,
+- every 6 hours if `php:8.5-apache` on Docker Hub has a new digest (new PHP release or new Debian base),
+- by hand via "Run workflow".
 
-Gebaut wird nativ auf GitHub-Runnern für `linux/amd64` (cweb3, host0, …) und `linux/arm64` (oracle0–2).
-Vor der Veröffentlichung läuft auf beiden Architekturen [`test/smoke.sh`](test/smoke.sh).
+It builds natively on GitHub runners for `linux/amd64` and `linux/arm64` and runs
+[`test/smoke.sh`](test/smoke.sh) on both before publishing.
 
-Tags:
+| Tag | Gets | Use |
+|---|---|---|
+| `8.5` | every PHP 8.5 patch release and every rebuild | default for stages |
+| `8.5.13` | rebuilds for this PHP version only (e.g. Debian security updates) | an app needs a specific patch release |
+| `8.5.13-20261203` | nothing, fixed | debugging, rollback |
+| `latest` | will also jump to the next minor version | not for stages |
+| `sha-<commit>` | fixed | tracing a build |
 
-| Tag | Bedeutung |
-|---|---|
-| `8.5`, `latest` | neuester Build |
-| `8.5.X` | neuester Build dieser PHP-Version |
-| `8.5.X-JJJJMMTT` | fester Build, zum Festnageln einer Stage |
-| `sha-<commit>` | Build eines bestimmten Commits |
+Set the tag per stage with `DOCKERWEB_TAG` in its `.env`.
 
-Am Server holt eine Stage ein neues Image mit
+## Automatic updates
+
+A systemd timer on each host pulls the tag of every stage at night and recreates only the containers whose
+image changed. It waits for `healthy` and rolls back to the previous image if the new one does not come up.
+Stages are processed one after another; stages that are not running are skipped.
+
+Install or update the host files (only files are written, no directory permissions are touched):
 
 ```bash
-cd /home/dockerweb/<stage> && docker compose pull && docker compose up -d
+docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb host-files | tar -C / -xf -
+systemctl daemon-reload
+systemctl enable --now dockerweb-update.timer
 ```
 
-## Umstellung einer bestehenden Stage
+This installs `/usr/local/sbin/dockerweb-update`, `dockerweb-update.service`, `dockerweb-update.timer`
+(daily 03:30 plus up to one hour random delay) and `/etc/dockerweb/update.conf.example`.
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `MIN_AGE` | `/etc/dockerweb/update.conf` | `24h` | apply an image only when it is at least this old |
+| `BASE` | `/etc/dockerweb/update.conf` | `/home/dockerweb` | directory with the stages |
+| `HEALTH_TIMEOUT` | `/etc/dockerweb/update.conf` | `180` | seconds to wait for `healthy` before rolling back |
+| `DOCKERWEB_AUTOUPDATE=0` | `.env` of a stage | | skip this stage |
+| `DOCKERWEB_UPDATE_MIN_AGE` | `.env` of a stage | host value | per stage, e.g. `0` for a canary stage |
+
+`MIN_AGE` makes a simple canary setup: development hosts run with `MIN_AGE=0` and get a new image the first
+night, production hosts with `24h` a day later. While an image is too young, the updater keeps the local tag on
+the running image, so a manual restart does not pick it up early.
+
+By hand:
 
 ```bash
-cd /home/dockerweb/<stage>
-mkdir -p .alt-$(date +%Y%m%d) backups
-mv Dockerfile docker-compose.yml config *.sh .config-* .isphp85 .alt-$(date +%Y%m%d)/
-mv webroot.backup* backup*.sql backups/ 2>/dev/null || true
-docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose > docker-compose.yml
-# .env ergänzen: DOCKERWEB_PROFILE, Sonderfälle aus config/php.ini bzw. alter Compose-Datei
-systemctl restart dockerweb@<stage>
-docker exec web_<stage> dockerweb config
+dockerweb-update --dry-run          # what would happen
+dockerweb-update <stage> [...]      # only these stages
+journalctl -u dockerweb-update      # log of the nightly runs
 ```
 
-Zurück: neue `docker-compose.yml` löschen, Dateien aus `.alt-*` zurückschieben, `systemctl restart dockerweb@<stage>`.
-Das alte lokale Image `dockerweb85:1` bleibt dafür bis zum Abschluss der Umstellung am Server.
+## Migrating a site that was built on the server
 
-## Lokal bauen
+1. Move `Dockerfile`, `docker-compose.yml`, the mounted config files and old scripts into a backup directory
+   (e.g. `.alt-<date>/`), keep a copy of the `.env`.
+2. Move existing backups to `backups/`.
+3. Add `DOCKERWEB_TAG`, `DOCKERWEB_PROFILE`, `STAGE_HOSTNAME` and the special values of the site
+   (e.g. `PHP_MAX_INPUT_VARS`) to the `.env`. If the old container had a different host name, keep it with
+   `CONTAINER_HOSTNAME`.
+4. `docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose > docker-compose.yml`
+5. `docker compose pull && docker compose up -d`, check `docker ps` for `healthy` and the site.
 
-```bash
-docker build -t dockerweb:test .
-test/smoke.sh dockerweb:test
-```
+The old image stays on the host, so the way back is: copy the old files back and `docker compose up -d`.

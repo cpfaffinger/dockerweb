@@ -1,0 +1,14 @@
+# /etc/dockerweb/update.conf - settings for dockerweb-update (copy this file, all lines optional)
+
+# Directory with one sub directory per stage
+#BASE=/home/dockerweb
+
+# Apply a new image only when it is at least this old (canary delay). 0 = immediately.
+# Examples: 0, 12h, 24h, 2d. Per stage: DOCKERWEB_UPDATE_MIN_AGE in its .env
+#MIN_AGE=24h
+
+# Seconds to wait for "healthy" before rolling back
+#HEALTH_TIMEOUT=180
+
+# Remove dangling images after the run
+#PRUNE=1

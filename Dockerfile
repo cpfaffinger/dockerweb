@@ -1,25 +1,25 @@
-# dockerweb – PHP 8.5 + Apache (mod_php, prefork) als fertig gebautes Image.
+# dockerweb - PHP 8.5 + Apache (mod_php, prefork) as a prebuilt image.
 #
-# Alles, was frueher pro Stage als Datei gemountet wurde (php.ini, Apache-Override,
-# save/restore/wipe/delete), steckt jetzt im Image. Eingestellt wird ueber
-# Umgebungsvariablen aus der .env der Stage, siehe README.md.
+# Everything that used to be mounted per site as a file (php.ini, Apache overrides, backup
+# scripts) is part of the image. Configuration happens through environment variables from
+# the .env of the stage, see README.md.
 #
-# BASE_IMAGE wird von der GitHub Action auf den exakten Digest von php:8.5-apache
-# gesetzt, damit jedes Image genau einem Basis-Image zugeordnet werden kann.
+# The GitHub Action sets BASE_IMAGE to the exact digest of php:8.5-apache, so every image can
+# be traced back to exactly one base image.
 ARG BASE_IMAGE=php:8.5-apache
 FROM ${BASE_IMAGE}
 
 ARG BASE_DIGEST=unknown
 LABEL org.opencontainers.image.title="dockerweb" \
-      org.opencontainers.image.description="PHP 8.5 + Apache fuer PulseOne-Stages, per .env konfigurierbar" \
+      org.opencontainers.image.description="PHP 8.5 + Apache, multi-arch, configured entirely through a .env file" \
       org.opencontainers.image.source="https://github.com/cpfaffinger/dockerweb" \
       org.opencontainers.image.base.name="docker.io/library/php:8.5-apache" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Systempakete: Laufzeit-Werkzeuge der Apps (OCR/PDF, SNMP, Mail-Relay, DB-Client)
-# und die -dev-Pakete fuer die PHP-Erweiterungen.
+# System packages: runtime tools for the apps (OCR/PDF, SNMP, mail relay, database client)
+# and the -dev packages for the PHP extensions.
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get upgrade -y && \
@@ -33,26 +33,25 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
       ghostscript pdftk poppler-utils tesseract-ocr-deu tesseract-ocr-eng ocrmypdf unpaper img2pdf && \
     rm -rf /var/lib/apt/lists/*
 
-# GD mit allen Formaten
+# GD with all formats
 RUN docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp --with-xpm --with-avif
 
-# Vereinigung aus prd- und dev-Vorlage. mbstring, curl, fileinfo, filter, iconv,
-# simplexml und opcache sind im Basis-Image schon enthalten.
+# mbstring, curl, fileinfo, filter, iconv, simplexml and opcache are part of the base image.
 RUN docker-php-ext-install -j"$(nproc)" \
       bcmath bz2 exif ffi gd gettext intl mysqli pdo_mysql pdo_pgsql pgsql snmp soap sockets zip
 
-# Build bricht ab, wenn eine Erweiterung fehlt.
+# The build fails if an extension is missing.
 RUN for ext in bcmath bz2 curl exif ffi gd gettext iconv intl mbstring mysqli pdo_mysql pdo_pgsql pgsql \
                simplexml snmp soap sockets zip "Zend OPcache"; do \
-      php -m | grep -qix "$ext" || { echo "PHP-Erweiterung fehlt: $ext" >&2; exit 1; }; \
+      php -m | grep -qix "$ext" || { echo "PHP extension missing: $ext" >&2; exit 1; }; \
     done
 
-# SNMP: keine MIBs automatisch laden (weniger Parser-Angriffsflaeche, schneller Start).
+# SNMP: do not load MIBs automatically (less parser attack surface, faster start).
 RUN mkdir -p /etc/snmp && printf 'mibs :\n' > /etc/snmp/snmp.conf
 
-# Apache-Module, Logs auf stdout/stderr, Session-Verzeichnis
-# security.conf von Debian wird alphabetisch NACH 99-*.conf geladen und setzt ServerTokens OS
-# und ServerSignature On zurueck; die Werte stehen jetzt in 99-dockerweb.conf.
+# Apache modules, logs to stdout/stderr, session directory, health check not in the access log.
+# Debian's security.conf is loaded alphabetically AFTER 99-*.conf and resets ServerTokens OS and
+# ServerSignature On; those values now live in 99-dockerweb.conf.
 RUN a2enmod remoteip rewrite headers deflate expires && \
     a2disconf security && \
     ln -sf /dev/stdout /var/log/apache2/access.log && \
@@ -64,16 +63,18 @@ RUN a2enmod remoteip rewrite headers deflate expires && \
     grep -q 'env=!dockerweb_nolog' /etc/apache2/sites-available/000-default.conf
 
 COPY rootfs/ /
-RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint && \
+RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint \
+      /usr/share/dockerweb/host/usr/local/sbin/dockerweb-update && \
+    bash -n /usr/share/dockerweb/host/usr/local/sbin/dockerweb-update && \
     /usr/local/bin/dockerweb-entrypoint --render-only && \
     apache2ctl -t && \
     DOCKERWEB_PROFILE=dev /usr/local/bin/dockerweb-entrypoint --render-only && \
     apache2ctl -t && \
     /usr/local/bin/dockerweb-entrypoint --render-only
 
-ARG IMAGE_VERSION=lokal
-ARG BUILD_DATE=unbekannt
-RUN echo "dockerweb ${IMAGE_VERSION}, PHP $(php -r 'echo PHP_VERSION;'), Basis php:8.5-apache@${BASE_DIGEST}, gebaut ${BUILD_DATE}" \
+ARG IMAGE_VERSION=local
+ARG BUILD_DATE=unknown
+RUN echo "dockerweb ${IMAGE_VERSION}, PHP $(php -r 'echo PHP_VERSION;'), base php:8.5-apache@${BASE_DIGEST}, built ${BUILD_DATE}" \
       > /usr/share/dockerweb/build-info
 
 ENV DOCKERWEB_PROFILE=prd \

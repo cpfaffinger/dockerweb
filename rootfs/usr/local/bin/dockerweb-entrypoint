@@ -1,15 +1,15 @@
 #!/bin/bash
-# dockerweb-entrypoint – erzeugt beim Start die Laufzeit-Konfiguration aus Umgebungsvariablen
-# und startet dann das eigentliche Kommando (Standard: apache2-foreground).
+# dockerweb-entrypoint - renders the runtime configuration from environment variables on every
+# start, then runs the actual command (default: apache2-foreground).
 #
-#   DOCKERWEB_PROFILE=prd|dev   waehlt die Vorgaben, jede Einzelvariable ueberschreibt sie.
-#   Leere Variablen (VAR=) zaehlen als "nicht gesetzt" -> Vorgabe des Profils.
+#   DOCKERWEB_PROFILE=prd|dev   selects the defaults; every single variable overrides them.
+#   Empty variables (VAR=) count as "not set" -> profile default.
 #
-# Erzeugte Dateien:
-#   /usr/local/etc/php/conf.d/zz-dockerweb.ini      PHP-Laufzeitwerte
-#   /etc/apache2/conf-enabled/99-dockerweb.conf     Apache-Laufzeitwerte
-#   /etc/msmtprc                                    Mail-Relay
-#   /run/dockerweb/settings                         Uebersicht fuer "dockerweb config"
+# Generated files:
+#   /usr/local/etc/php/conf.d/zz-dockerweb.ini      PHP runtime settings
+#   /etc/apache2/conf-enabled/99-dockerweb.conf     Apache runtime settings
+#   /etc/msmtprc                                    mail relay
+#   /run/dockerweb/settings, /run/dockerweb/env     overview for "dockerweb config" / "dockerweb env"
 set -euo pipefail
 
 RENDER_ONLY=0
@@ -18,13 +18,13 @@ if [ "${1:-}" = "--render-only" ]; then RENDER_ONLY=1; shift; fi
 PROFILE="${DOCKERWEB_PROFILE:-prd}"
 case "$PROFILE" in
   prd|dev) ;;
-  *) echo "dockerweb: DOCKERWEB_PROFILE='$PROFILE' ist ungueltig (erlaubt: prd, dev)" >&2; exit 1 ;;
+  *) echo "dockerweb: DOCKERWEB_PROFILE='$PROFILE' is invalid (allowed: prd, dev)" >&2; exit 1 ;;
 esac
 
 SUMMARY=()
-ENVOUT=()   # vollstaendige Liste fuer "dockerweb env"
+ENVOUT=()   # complete list for "dockerweb env"
 
-# Wert fuer eine .env-Zeile; Passwoerter werden nie ausgegeben
+# value for a .env line; passwords are never printed
 envval() {
   local var=$1 val=${!1:-}
   case "$var" in *PASSWORD*|*SECRET*|*TOKEN*) [ -n "$val" ] && val='***' ;; esac
@@ -37,7 +37,7 @@ envval() {
 }
 section() { ENVOUT+=("" "# ---- $1"); }
 
-# def VAR prd-Wert dev-Wert  -> setzt VAR auf die Profil-Vorgabe, wenn leer/ungesetzt
+# def VAR prd-value dev-value  -> sets VAR to the profile default when empty/unset
 def() {
   local var=$1 prd=$2 dev=$3
   if [ -z "${!var:-}" ]; then
@@ -48,7 +48,7 @@ def() {
   ENVOUT+=("$var=$(envval "$var")")
 }
 
-# opt VAR  -> optionale Einstellung ohne Vorgabe; leer = nicht verwendet
+# opt VAR  -> optional setting without default; empty = not used
 opt() {
   local var=$1
   [ -n "${!var:-}" ] && SUMMARY+=("$var=$(envval "$var")")
@@ -57,30 +57,30 @@ opt() {
 
 bool01() { case "${1,,}" in 1|on|true|yes) echo 1 ;; *) echo 0 ;; esac; }
 onoff()  { case "${1,,}" in 1|on|true|yes) echo On ;; *) echo Off ;; esac; }
-# "\n" in .env-Werten wird zu echten Zeilenumbruechen
+# "\n" in .env values becomes a real line break
 unescape() { printf '%b' "$1"; }
 
-# ---------------------------------------------------------------- allgemein
+# ---------------------------------------------------------------- general
 ENVOUT+=("DOCKERWEB_PROFILE=$PROFILE")
-section "Container (wirkt ueber docker-compose.yml)"
-for v in DOCKERWEB_TAG MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH; do opt "$v"; done
-section "Datenbank-Client (dockerweb save/restore/db)"
+section "Container (used by docker-compose.yml and the host updater)"
+for v in DOCKERWEB_TAG CONTAINER_HOSTNAME MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH DOCKERWEB_AUTOUPDATE DOCKERWEB_UPDATE_MIN_AGE; do opt "$v"; done
+section "Database client (dockerweb save/restore/db)"
 for v in DBPORT DB_SSL_VERIFY DB_CLIENT_OPTS; do opt "$v"; done
-section "Allgemein"
-# Oeffentlicher Hostname der Stage, z. B. www.danceplus.at. Grundlage fuer Mail-Absender, EHLO und
-# ServerName. Fehlt er, wird er aus STAGENAME geraten (_ -> .); das stimmt nicht bei Bindestrichen
-# (www_kapap_stpoelten_at), deshalb besser in der .env setzen.
+section "General"
+# Public host name of the stage, e.g. www.example.com. Basis for mail sender, EHLO and ServerName.
+# If missing it is guessed from STAGENAME (_ -> .), which is wrong for names with hyphens
+# (www_my_shop_com could be www.my-shop.com), so better set it in the .env.
 if [ -z "${STAGE_HOSTNAME:-}" ]; then
   if [ -n "${STAGENAME:-}" ]; then
     STAGE_HOSTNAME=${STAGENAME//_/.}
-    echo "dockerweb: STAGE_HOSTNAME fehlt, aus STAGENAME geraten: $STAGE_HOSTNAME" >&2
+    echo "dockerweb: STAGE_HOSTNAME not set, guessed from STAGENAME: $STAGE_HOSTNAME" >&2
   else
     STAGE_HOSTNAME=$(hostname -f 2>/dev/null || hostname)
-    echo "dockerweb: STAGE_HOSTNAME und STAGENAME fehlen, verwende Containernamen: $STAGE_HOSTNAME" >&2
+    echo "dockerweb: STAGE_HOSTNAME and STAGENAME not set, using the container host name: $STAGE_HOSTNAME" >&2
   fi
 fi
 STAGE_HOSTNAME=${STAGE_HOSTNAME,,}
-[[ "$STAGE_HOSTNAME" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "dockerweb: STAGE_HOSTNAME='$STAGE_HOSTNAME' ist kein Hostname" >&2; exit 1; }
+[[ "$STAGE_HOSTNAME" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "dockerweb: STAGE_HOSTNAME='$STAGE_HOSTNAME' is not a host name" >&2; exit 1; }
 def STAGE_HOSTNAME "$STAGE_HOSTNAME" "$STAGE_HOSTNAME"
 def TZ                    "Europe/Vienna"       "Europe/Vienna"
 if [ -f "/usr/share/zoneinfo/$TZ" ]; then
@@ -88,7 +88,7 @@ if [ -f "/usr/share/zoneinfo/$TZ" ]; then
 fi
 
 # ---------------------------------------------------------------- PHP
-#   Variable                              ini-Schluessel                        prd                 dev
+#   variable                              ini key                               prd                 dev
 PHP_MAP=(
   "PHP_MEMORY_LIMIT                       memory_limit                          1G                  256M"
   "PHP_MAX_EXECUTION_TIME                 max_execution_time                    30                  120"
@@ -136,7 +136,7 @@ PHP_MAP=(
 PHP_INI=/usr/local/etc/php/conf.d/zz-dockerweb.ini
 section "PHP"
 {
-  echo "; erzeugt von dockerweb-entrypoint ($(date -Is)), Profil $PROFILE – nicht von Hand aendern"
+  echo "; generated by dockerweb-entrypoint ($(date -Is)), profile $PROFILE - do not edit"
   for row in "${PHP_MAP[@]}"; do
     read -r var key prd dev <<<"$row"
     def "$var" "$prd" "$dev"
@@ -150,7 +150,7 @@ section "PHP"
   echo "date.timezone = \"$PHP_DATE_TIMEZONE\""
   echo "session.save_path = \"$PHP_SESSION_SAVE_PATH\""
   echo "sendmail_path = \"$PHP_SENDMAIL_PATH\""
-  # optional, ohne Vorgabe (Achtung: exec/shell_exec brauchen OCR/PDF-Werkzeuge)
+  # optional, no default (note: the OCR/PDF tools need exec/shell_exec/proc_open)
   opt PHP_DISABLE_FUNCTIONS
   [ -n "${PHP_DISABLE_FUNCTIONS:-}" ] && echo "disable_functions = \"$PHP_DISABLE_FUNCTIONS\""
   opt PHP_OPEN_BASEDIR
@@ -164,19 +164,19 @@ section "PHP"
 mkdir -p "$PHP_SESSION_SAVE_PATH" && chmod 1777 "$PHP_SESSION_SAVE_PATH" 2>/dev/null || true
 rm -f /usr/local/etc/php/conf.d/php-sendmail.ini
 
-# ---------------------------------------------------------------- Mail (msmtp)
-# Vorgabe wie bisher: Postfix am Host (host.docker.internal:25), ohne TLS und Anmeldung.
-# Optional ein entfernter Smarthost: MAIL_RELAY_HOST/_PORT/_TLS/_USER/_PASSWORD.
+# ---------------------------------------------------------------- mail (msmtp)
+# Default: MTA on the docker host (host.docker.internal:25), no TLS, no authentication.
+# Optionally a remote smarthost: MAIL_RELAY_HOST/_PORT/_TLS/_USER/_PASSWORD.
 section "Mail (msmtp, PHP mail())"
 def MAIL_RELAY_HOST "host.docker.internal" "host.docker.internal"
 def MAIL_RELAY_PORT "25" "25"
-def MAIL_RELAY_TLS  "off" "off"            # off | starttls (meist Port 587) | on (SMTPS, meist 465)
+def MAIL_RELAY_TLS  "off" "off"            # off | starttls (usually port 587) | on (SMTPS, usually 465)
 def MAIL_RELAY_TLS_CERTCHECK "on" "on"
 opt MAIL_RELAY_USER
 opt MAIL_RELAY_PASSWORD
-def MAIL_RELAY_AUTH "on" "on"              # on = beste Methode, sonst plain, login, cram-md5, ...
-# Mail-Domain: Hostname ohne das erste Label, wenn er mindestens drei Labels hat
-# (www.danceplus.at -> danceplus.at, teststage.gleesh.net -> gleesh.net, ter-min.com bleibt).
+def MAIL_RELAY_AUTH "on" "on"              # on = best method, or plain, login, cram-md5, ...
+# Mail domain: host name without its first label if it has at least three labels
+# (www.example.com -> example.com, shop.example.co -> example.co, example.com stays).
 mdom=$STAGE_HOSTNAME
 if [[ "$mdom" == *.*.* ]]; then mdom=${mdom#*.}; fi
 def MAIL_DOMAIN     "$mdom" "$mdom"
@@ -184,19 +184,19 @@ def MAIL_FROM       "noreply@$MAIL_DOMAIN" "noreply@$MAIL_DOMAIN"
 opt MAIL_FROM_NAME
 def MAIL_HELO       "$STAGE_HOSTNAME" "$STAGE_HOSTNAME"
 unset mdom
-def MAIL_LOG        "off" "off"            # off | stdout | Dateipfad
-# Wert fuer msmtprc in Anfuehrungszeichen. msmtp entfernt nur die aeusseren Anfuehrungszeichen und
-# kennt keine Escapes, damit kommen Leerzeichen, #, " und \ unveraendert an (getestet mit 1.8.28).
+def MAIL_LOG        "off" "off"            # off | stdout | file path
+# msmtprc value in double quotes. msmtp only strips the outer quotes and knows no escapes, so
+# spaces, #, " and \ arrive unchanged (tested with msmtp 1.8.28).
 mq() { printf '"%s"' "$1"; }
 {
-  echo "# erzeugt von dockerweb-entrypoint – nicht von Hand aendern"
+  echo "# generated by dockerweb-entrypoint - do not edit"
   echo "defaults"
   echo "syslog off"
   case "${MAIL_LOG,,}" in
     off|0|no|false|"") ;;
     stdout|-)          echo "logfile -" ;;
     /*)                echo "logfile $(mq "$MAIL_LOG")" ;;
-    *) echo "dockerweb: MAIL_LOG='$MAIL_LOG' ist ungueltig (off, stdout, /pfad)" >&2; exit 1 ;;
+    *) echo "dockerweb: MAIL_LOG='$MAIL_LOG' is invalid (off, stdout, /path)" >&2; exit 1 ;;
   esac
   echo "account default"
   echo "host $MAIL_RELAY_HOST"
@@ -206,7 +206,7 @@ mq() { printf '"%s"' "$1"; }
     off|0|no|false) echo "tls off" ;;
     starttls)       printf 'tls on\ntls_starttls on\ntls_trust_file /etc/ssl/certs/ca-certificates.crt\n' ;;
     on|1|yes|true)  printf 'tls on\ntls_starttls off\ntls_trust_file /etc/ssl/certs/ca-certificates.crt\n' ;;
-    *) echo "dockerweb: MAIL_RELAY_TLS='$MAIL_RELAY_TLS' ist ungueltig (off, on, starttls)" >&2; exit 1 ;;
+    *) echo "dockerweb: MAIL_RELAY_TLS='$MAIL_RELAY_TLS' is invalid (off, on, starttls)" >&2; exit 1 ;;
   esac
   echo "tls_certcheck $(onoff "$MAIL_RELAY_TLS_CERTCHECK" | tr 'A-Z' 'a-z')"
   if [ -n "${MAIL_RELAY_USER:-}" ]; then
@@ -216,7 +216,7 @@ mq() { printf '"%s"' "$1"; }
   else
     echo "auth off"
   fi
-  # Umschlag-Absender; ein -f der App hat Vorrang. Fehlt der From:-Header, setzt msmtp ihn.
+  # envelope sender; an -f from the app wins. If the From: header is missing, msmtp adds it.
   echo "from $MAIL_FROM"
   echo "allow_from_override on"
   echo "set_from_header auto"
@@ -224,9 +224,9 @@ mq() { printf '"%s"' "$1"; }
   echo "undisclosed_recipients off"
 } > /etc/msmtprc
 if [ -n "${MAIL_RELAY_USER:-}" ] && [ "${MAIL_RELAY_TLS,,}" = off ] && [ "${MAIL_RELAY_AUTH,,}" = on ]; then
-  echo "dockerweb: Warnung: Anmeldung ohne TLS – msmtp sendet das Passwort so nicht. MAIL_RELAY_TLS=starttls setzen." >&2
+  echo "dockerweb: warning: authentication without TLS - msmtp will not send the password. Set MAIL_RELAY_TLS=starttls." >&2
 fi
-# PHP ruft sendmail als www-data auf; mit Passwort nur fuer root und www-data lesbar
+# PHP calls sendmail as www-data; with a password the file is readable by root and www-data only
 if [ -n "${MAIL_RELAY_USER:-}" ]; then chown root:33 /etc/msmtprc; chmod 0640 /etc/msmtprc; else chown root:root /etc/msmtprc; chmod 0644 /etc/msmtprc; fi
 
 # ---------------------------------------------------------------- Apache
@@ -257,7 +257,7 @@ for v in APACHE_HSTS APACHE_PERMISSIONS_POLICY APACHE_TRUSTED_PROXIES_EXTRA APAC
 APACHE_CONF=/etc/apache2/conf-enabled/99-dockerweb.conf
 {
 cat <<EOF
-# erzeugt von dockerweb-entrypoint, Profil $PROFILE – nicht von Hand aendern
+# generated by dockerweb-entrypoint, profile $PROFILE - do not edit
 
 <Directory /var/www/html/>
 	Options -Indexes +FollowSymLinks
@@ -281,7 +281,7 @@ LogLevel $APACHE_LOG_LEVEL
 
 EnableSendfile $(onoff "$APACHE_SENDFILE")
 
-# Interner Healthcheck (Docker HEALTHCHECK): nur von localhost, nicht im Access-Log
+# internal health check (Docker HEALTHCHECK): localhost only, not in the access log
 Alias /dockerweb-health /usr/share/dockerweb/health.php
 <Location "/dockerweb-health">
 	Require local
@@ -300,7 +300,7 @@ MaxKeepAliveRequests $APACHE_MAX_KEEPALIVE_REQUESTS
 	MaxConnectionsPerChild   $APACHE_MAX_CONNECTIONS_PER_CHILD
 </IfModule>
 
-# Echte Client-IP hinter nginx und Cloudflare (mod_remoteip wertet X-Forwarded-For von rechts aus)
+# real client IP behind a reverse proxy and Cloudflare (mod_remoteip evaluates X-Forwarded-For from the right)
 RemoteIPHeader X-Forwarded-For
 RemoteIPInternalProxy 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 ::1 fc00::/7 fe80::/10
 # Cloudflare, https://www.cloudflare.com/ips/
@@ -312,8 +312,8 @@ EOF
 [ -n "${APACHE_TRUSTED_PROXIES_EXTRA:-}" ] && echo "RemoteIPTrustedProxy ${APACHE_TRUSTED_PROXIES_EXTRA//,/ }"
 echo
 if [ "$(bool01 "$APACHE_DENY_SENSITIVE")" = 1 ]; then
-  # Versteckte Dateien (.env, .user.ini, .DS_Store ...) und liegengebliebene Dumps/Sicherungen.
-  # .well-known/ ist ein Ordner und bleibt erreichbar.
+  # hidden files (.env, .user.ini, .DS_Store ...) and leftover dumps/backups.
+  # .well-known/ is a directory and stays reachable.
 cat <<'EOF'
 <FilesMatch "^\.">
 	Require all denied
@@ -325,7 +325,7 @@ cat <<'EOF'
 EOF
 fi
 if [ "$APACHE_ACCESS_LOG_FORMAT" = "extended" ]; then
-  # %{c}a = direkter Gegenueber (Proxy), %D = Dauer in Mikrosekunden
+  # %{c}a = direct peer (proxy), %D = duration in microseconds
   echo 'LogFormat "%a (via %{c}a) %l %u %t \"%r\" %>s %O %Dus \"%{Referer}i\" \"%{User-Agent}i\"" combined'
 else
   echo 'LogFormat "%a %l %u %t \"%r\" %>s %O \"%{Referer}i\" \"%{User-Agent}i\"" combined'
@@ -377,42 +377,41 @@ if [ -n "${APACHE_EXTRA_CONF:-}" ]; then
   unescape "$APACHE_EXTRA_CONF"; echo
 fi
 } > "$APACHE_CONF"
-# alte, per Datei gemountete Override-Konfiguration nicht doppelt laden
+# an old override config mounted as a file must not be loaded twice
 rm -f /etc/apache2/conf-enabled/99-apache2_override.conf 2>/dev/null || true
 
-# ---------------------------------------------------------------- Webroot-Rechte
-# Ersetzt fixWebrootChmod.sh auf den Hosts. Vorgaben wie bisher: 33:33 (www-data), 770.
-section "Webroot-Rechte"
+# ---------------------------------------------------------------- webroot permissions
+section "Webroot permissions"
 def WEBROOT_OWNER      "33:33" "33:33"
 def WEBROOT_DIR_MODE   "770"   "770"
 def WEBROOT_FILE_MODE  "770"   "770"
-def WEBROOT_FIX_PERMS  "off"   "off"   # off | start (beim Containerstart im Hintergrund angleichen)
-opt WEBROOT_UMASK                      # z. B. 0007: neue Dateien von PHP ohne Rechte fuer "andere"
+def WEBROOT_FIX_PERMS  "off"   "off"   # off | start (align in the background on container start)
+opt WEBROOT_UMASK                      # e.g. 0007: new files from PHP without permissions for "others"
 case "${WEBROOT_FIX_PERMS,,}" in
   off|0|no|false|start|1|on|yes|true) ;;
-  *) echo "dockerweb: WEBROOT_FIX_PERMS='$WEBROOT_FIX_PERMS' ist ungueltig (off, start)" >&2; exit 1 ;;
+  *) echo "dockerweb: WEBROOT_FIX_PERMS='$WEBROOT_FIX_PERMS' is invalid (off, start)" >&2; exit 1 ;;
 esac
 if [ -n "${WEBROOT_UMASK:-}" ] && ! [[ "$WEBROOT_UMASK" =~ ^0?[0-7]{3}$ ]]; then
-  echo "dockerweb: WEBROOT_UMASK='$WEBROOT_UMASK' ist kein Oktalwert" >&2; exit 1
+  echo "dockerweb: WEBROOT_UMASK='$WEBROOT_UMASK' is not an octal value" >&2; exit 1
 fi
 
-# ---------------------------------------------------------------- Startwerte fuer die App
-# STARTUP_EPOCH_VARS="A B": jede genannte Variable bekommt beim Start den Unix-Zeitstempel
-# (z. B. PASSWORDSH_ASSET_VERSION fuer Cache-Busting).
+# ---------------------------------------------------------------- start values for the app
+# STARTUP_EPOCH_VARS="A B": every listed variable gets the Unix timestamp of the container start
+# (e.g. an asset version for cache busting).
 section "App"
 opt STARTUP_EPOCH_VARS
 if [ -n "${STARTUP_EPOCH_VARS:-}" ]; then
   now=$(date +%s)
   for v in ${STARTUP_EPOCH_VARS//,/ }; do
-    [[ "$v" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "dockerweb: STARTUP_EPOCH_VARS: ungueltiger Name '$v'" >&2; exit 1; }
-    export "$v=$now"; SUMMARY+=("$v=$now (Startzeit)")
+    [[ "$v" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "dockerweb: STARTUP_EPOCH_VARS: invalid name '$v'" >&2; exit 1; }
+    export "$v=$now"; SUMMARY+=("$v=$now (start time)")
   done
 fi
 
 mkdir -p /run/dockerweb
 {
   echo "DOCKERWEB_PROFILE=$PROFILE"
-  echo "DOCKERWEB_IMAGE_BUILD=$(cat /usr/share/dockerweb/build-info 2>/dev/null || echo unbekannt)"
+  echo "DOCKERWEB_IMAGE_BUILD=$(cat /usr/share/dockerweb/build-info 2>/dev/null || echo unknown)"
   printf '%s\n' "${SUMMARY[@]}"
 } > /run/dockerweb/settings
 printf '%s\n' "${ENVOUT[@]}" > /run/dockerweb/env

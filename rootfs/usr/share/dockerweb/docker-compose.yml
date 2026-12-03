@@ -1,28 +1,29 @@
-# dockerweb – docker-compose.yml fuer eine Stage. Fuer alle Stages identisch,
-# alles Stage-spezifische steht in der .env daneben.
+# dockerweb - docker-compose.yml of a stage. Identical for all stages; everything stage specific
+# lives in the .env next to it. Special cases go into a docker-compose.override.yml.
 #
-# Start/Stopp wie bisher ueber systemd:  systemctl restart dockerweb@<stage>
-# Update auf ein neues Image:            docker compose pull && docker compose up -d
+# Start/stop:          systemctl restart dockerweb@<stage>   (or docker compose up -d)
+# Update by hand:      docker compose pull && docker compose up -d
+# Automatic updates:   dockerweb-update.timer on the host (see README)
 
 services:
   web:
     image: ghcr.io/cpfaffinger/dockerweb:${DOCKERWEB_TAG:-8.5}
     container_name: web_${STAGENAME}
-    hostname: ${STAGENAME}.pulse.internal
-    # Die ganze .env geht in den Container: DB-Zugang, dockerweb-Einstellungen und
-    # App-Variablen (CDN_ROLE, REPLICATION_*, PAYMENT_ENC_KEY, ...).
+    hostname: ${CONTAINER_HOSTNAME:-${STAGENAME}.internal}
+    # The whole .env goes into the container: database access, dockerweb settings and
+    # app variables (read with getenv() in PHP).
     env_file: .env
     restart: always
     shm_size: ${SHM_SIZE:-512m}
-    # Deckel gegen ausufernde Worker, keine Reservierung. 0 = ohne Grenze.
+    # cap against runaway workers, no reservation. 0 = no limit.
     mem_limit: ${MEM_LIMIT:-4g}
     ports:
       - 127.0.0.1:280${STAGEID}:80
     volumes:
       - ./webroot:/var/www/html
       - ./backups:/var/www/backups
-      # Sessions absichtlich nur im RAM: nie auf der Platte, in keiner Sicherung.
-      # Folge: jeder Neustart/Image-Update meldet alle Benutzer ab.
+      # Sessions deliberately in RAM only: never on disk, never in a backup.
+      # Consequence: every restart (including image updates) logs out all users.
       - type: tmpfs
         target: /var/lib/php/sessions
         tmpfs:

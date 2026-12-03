@@ -1,12 +1,11 @@
 #!/bin/bash
-# dockerweb – Werkzeuge im Container (ersetzt save.sh, restore.sh, delete.sh, wipe.sh,
-# fixWebrootChmod.sh aus den Stage-Ordnern).
+# dockerweb - tools inside the container: backups, restore, permissions, database access.
 #
-# Aufruf vom Host:  docker exec web_<stage> dockerweb <befehl> [argumente]
-#                   docker exec -it web_<stage> dockerweb wipe     (fragt nach)
+# From the host:  docker exec web_<stage> dockerweb <command> [arguments]
+#                 docker exec -it web_<stage> dockerweb wipe     (asks for confirmation)
 #
-# Sicherungen liegen in /var/www/backups (im Stage-Ordner: ./backups), Namensschema wie bisher:
-#   backup<N>.sql  und  webroot.backup<N>/
+# Backups live in /var/www/backups (bind mount ./backups in the stage directory):
+#   backup<N>.sql  and  webroot.backup<N>/
 set -euo pipefail
 
 WEBROOT=/var/www/html
@@ -15,10 +14,10 @@ BACKUPS=/var/www/backups
 die() { echo "dockerweb: $*" >&2; exit 1; }
 
 need_db() {
-  [ -n "${DBNAME:-}" ] && [ -n "${DBUSER:-}" ] || die "DBNAME/DBUSER fehlen in der Umgebung (.env)"
+  [ -n "${DBNAME:-}" ] && [ -n "${DBUSER:-}" ] || die "DBNAME/DBUSER missing in the environment (.env)"
 }
 
-# DB-Client-Optionen; Passwort nur ueber MYSQL_PWD, nie auf der Kommandozeile
+# database client options; the password only via MYSQL_PWD, never on the command line
 db_opts() {
   local opts=(-h "${DBHOST:-host.docker.internal}" -u "$DBUSER")
   [ -n "${DBPORT:-}" ] && opts+=(-P "$DBPORT")
@@ -28,7 +27,7 @@ db_opts() {
   printf '%s\n' "${opts[@]}"
 }
 
-run_db() {   # run_db <programm> [weitere argumente]
+run_db() {   # run_db <program> [more arguments]
   local prog=$1; shift
   local -a o; mapfile -t o < <(db_opts)
   MYSQL_PWD="${DBPASSWORD:-}" "$prog" "${o[@]}" "$@"
@@ -36,49 +35,48 @@ run_db() {   # run_db <programm> [weitere argumente]
 
 facility() {
   local f=${1:-0}
-  [[ "$f" =~ ^[A-Za-z0-9_-]+$ ]] || die "ungueltiger Sicherungsname '$f'"
+  [[ "$f" =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid backup name '$f'"
   echo "$f"
 }
 
-# Eigentuemer und Rechte im Webroot (ersetzt fixWebrootChmod.sh auf den Hosts).
-# Fasst nur Eintraege an, die abweichen; Symlinks werden nicht verfolgt.
+# Owner and permissions in the webroot. Only touches entries that differ; does not follow symlinks.
 fix_perms() {
   local owner=${WEBROOT_OWNER:-33:33} dmode=${WEBROOT_DIR_MODE:-770} fmode=${WEBROOT_FILE_MODE:-770}
-  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || die "WEBROOT_OWNER='$owner' muss uid:gid sein"
-  [[ "$dmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_DIR_MODE='$dmode' ist kein Oktalwert"
-  [[ "$fmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_FILE_MODE='$fmode' ist kein Oktalwert"
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || die "WEBROOT_OWNER='$owner' must be uid:gid"
+  [[ "$dmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_DIR_MODE='$dmode' is not an octal value"
+  [[ "$fmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_FILE_MODE='$fmode' is not an octal value"
   local u=${owner%%:*} g=${owner#*:} n1 n2 n3
   n1=$(find "$WEBROOT" -xdev \( ! -uid "$u" -o ! -gid "$g" \) -print -exec chown -h "$owner" {} + | wc -l)
   n2=$(find "$WEBROOT" -xdev -type d ! -perm "$dmode" -print -exec chmod "$dmode" {} + | wc -l)
   n3=$(find "$WEBROOT" -xdev -type f ! -perm "$fmode" -print -exec chmod "$fmode" {} + | wc -l)
-  echo "Webroot $owner, Ordner $dmode, Dateien $fmode: $n1 Eigentuemer, $n2 Ordner, $n3 Dateien korrigiert"
+  echo "webroot $owner, directories $dmode, files $fmode: fixed $n1 owners, $n2 directories, $n3 files"
 }
 
 reload_apache() {
-  # graceful: Apache laedt mod_php neu, damit ist auch der OPcache leer
-  if apache2ctl -k graceful 2>/dev/null; then echo "Apache neu geladen (OPcache geleert)"; fi
+  # graceful: Apache reloads mod_php, which also empties the OPcache
+  if apache2ctl -k graceful 2>/dev/null; then echo "Apache reloaded (OPcache cleared)"; fi
 }
 
 cmd_save() {
   need_db
   local f; f=$(facility "${1:-0}")
   mkdir -p "$BACKUPS"
-  echo "Sichere DB $DBNAME -> $BACKUPS/backup$f.sql"
+  echo "dumping database $DBNAME -> $BACKUPS/backup$f.sql"
   run_db mariadb-dump --single-transaction --quick --hex-blob --routines --triggers --events \
     "$DBNAME" > "$BACKUPS/backup$f.sql.tmp"
   mv -f "$BACKUPS/backup$f.sql.tmp" "$BACKUPS/backup$f.sql"
-  echo "Sichere Webroot -> $BACKUPS/webroot.backup$f/"
+  echo "copying webroot -> $BACKUPS/webroot.backup$f/"
   rm -rf "$BACKUPS/webroot.backup$f"
   cp -a "$WEBROOT" "$BACKUPS/webroot.backup$f"
-  echo "ok, gesichert als $f"
+  echo "ok, saved as $f"
 }
 
 cmd_restore() {
   need_db
   local f; f=$(facility "${1:-0}")
-  [ -d "$BACKUPS/webroot.backup$f" ] || die "$BACKUPS/webroot.backup$f gibt es nicht"
-  [ -f "$BACKUPS/backup$f.sql" ] || die "$BACKUPS/backup$f.sql gibt es nicht"
-  echo "Stelle Sicherung $f wieder her"
+  [ -d "$BACKUPS/webroot.backup$f" ] || die "$BACKUPS/webroot.backup$f does not exist"
+  [ -f "$BACKUPS/backup$f.sql" ] || die "$BACKUPS/backup$f.sql does not exist"
+  echo "restoring backup $f"
   find "$WEBROOT" -mindepth 1 -delete
   cp -a "$BACKUPS/webroot.backup$f/." "$WEBROOT/"
   run_db mariadb "$DBNAME" < "$BACKUPS/backup$f.sql"
@@ -89,13 +87,13 @@ cmd_restore() {
 
 cmd_delete() {
   local f; f=$(facility "${1:-0}")
-  echo "Loesche Sicherung $f"
+  echo "deleting backup $f"
   rm -rf "$BACKUPS/webroot.backup$f"
   rm -f "$BACKUPS/backup$f.sql"
 }
 
 cmd_list() {
-  [ -d "$BACKUPS" ] || { echo "keine Sicherungen"; return; }
+  [ -d "$BACKUPS" ] || { echo "no backups"; return; }
   local any=0
   for d in "$BACKUPS"/webroot.backup*; do
     [ -e "$d" ] || continue
@@ -103,68 +101,75 @@ cmd_list() {
     local f=${d##*/webroot.backup}
     local sql="$BACKUPS/backup$f.sql"
     printf '%-10s %-20s webroot %-8s sql %s\n' "$f" "$(date -r "$d" '+%Y-%m-%d %H:%M')" \
-      "$(du -sh "$d" 2>/dev/null | cut -f1)" "$( [ -f "$sql" ] && du -sh "$sql" | cut -f1 || echo fehlt)"
+      "$(du -sh "$d" 2>/dev/null | cut -f1)" "$( [ -f "$sql" ] && du -sh "$sql" | cut -f1 || echo missing)"
   done
-  [ "$any" = 1 ] || echo "keine Sicherungen"
+  [ "$any" = 1 ] || echo "no backups"
 }
 
 cmd_wipe() {
-  # Nur auf Entwicklungs-Stages: STAGE=DEV in der .env (wie bisher von den Apps genutzt).
-  # Bewusst nicht per Variable abschaltbar.
+  # Development stages only: STAGE=DEV in the .env. Deliberately not switchable by a variable.
   local s=${STAGE:-}
-  [ "${s^^}" = DEV ] || die "wipe ist nur auf Stages mit STAGE=DEV erlaubt (hier: STAGE='${STAGE:-}')"
+  [ "${s^^}" = DEV ] || die "wipe is only allowed on stages with STAGE=DEV (here: STAGE='${STAGE:-}')"
   need_db
   if [ "${1:-}" != "--yes" ]; then
-    [ -t 0 ] || die "wipe ohne Terminal nur mit --yes"
-    echo "!!! ACHTUNG: loescht alle Tabellen in $DBNAME und den gesamten Webroot !!!"
-    read -r -p "Wirklich fortfahren? (y eingeben) " -n 1 reply; echo
-    [[ "$reply" =~ ^[Yy]$ ]] || { echo "abgebrochen"; exit 1; }
+    [ -t 0 ] || die "wipe without a terminal requires --yes"
+    echo "!!! WARNING: deletes all tables in $DBNAME and the whole webroot !!!"
+    read -r -p "Really continue? (type y) " -n 1 reply; echo
+    [[ "$reply" =~ ^[Yy]$ ]] || { echo "aborted"; exit 1; }
   fi
   find "$WEBROOT" -mindepth 1 -delete
-  echo "Webroot geleert"
+  echo "webroot emptied"
   local tables
   tables=$(run_db mariadb "$DBNAME" -sN -e "SHOW TABLES")
   if [ -z "$tables" ]; then
-    echo "DB ist schon leer"
+    echo "database is already empty"
   else
     local q="SET FOREIGN_KEY_CHECKS = 0;"
     for t in $tables; do q+="DROP TABLE \`$t\`;"; done
     q+="SET FOREIGN_KEY_CHECKS = 1;"
     run_db mariadb "$DBNAME" -e "$q"
-    echo "alle Tabellen geloescht"
+    echo "all tables dropped"
   fi
   reload_apache
 }
 
 cmd_config() {
-  cat /run/dockerweb/settings 2>/dev/null || echo "noch keine Einstellungen erzeugt"
-  echo "--- wirksame PHP-Werte (Apache-SAPI kann abweichen, wenn per .htaccess gesetzt)"
+  cat /run/dockerweb/settings 2>/dev/null || echo "no settings rendered yet"
+  echo "--- effective PHP values (the Apache SAPI may differ if set via .htaccess)"
   php -r 'foreach (["memory_limit","max_execution_time","max_input_vars","post_max_size","upload_max_filesize","display_errors","error_reporting","opcache.enable","opcache.jit","date.timezone","session.cookie_secure"] as $k) printf("%-28s %s\n", $k, ini_get($k));'
 }
 
-# Vollstaendige Liste aller Einstellungen mit wirksamem Wert, direkt als .env verwendbar.
+# complete list of all settings with their effective value, usable as a .env
 cmd_env() {
-  [ -f /run/dockerweb/env ] || die "noch keine Einstellungen erzeugt"
-  echo "# dockerweb-Einstellungen, Profil ${DOCKERWEB_PROFILE:-prd}, Stand Containerstart"
+  [ -f /run/dockerweb/env ] || die "no settings rendered yet"
+  echo "# dockerweb settings, profile ${DOCKERWEB_PROFILE:-prd}, as of container start"
   cat /run/dockerweb/env
+}
+
+# Host files (updater script, systemd service and timer) as a tar stream. Only files, no
+# directories, so extracting never touches permissions of existing host directories.
+cmd_host_files() {
+  local root=/usr/share/dockerweb/host
+  ( cd "$root" && find . -type f | sed 's#^\./##' | sort | tar -cf - --no-recursion --owner=0 --group=0 -T - )
 }
 
 usage() {
   cat <<'EOF'
-dockerweb <befehl>
-  save [N]        DB-Dump und Webroot-Kopie nach /var/www/backups (N Standard 0)
-  restore [N]     Sicherung N zurueckspielen (Webroot ersetzen, DB einspielen, Apache neu laden)
-  delete [N]      Sicherung N loeschen
-  list            Sicherungen anzeigen
-  wipe [--yes]    Webroot leeren und alle Tabellen loeschen (nur bei STAGE=DEV)
-  fix-perms       Eigentuemer/Rechte im Webroot setzen (WEBROOT_OWNER, _DIR_MODE, _FILE_MODE)
-  env             alle dockerweb-Variablen mit ihrem wirksamen Wert im .env-Format
-  db [args]       mariadb-Client auf die Stage-DB
-  dump            DB-Dump nach stdout
-  config          wirksame dockerweb-Einstellungen anzeigen
-  compose         docker-compose.yml-Vorlage ausgeben
-  env-example     .env-Vorlage mit allen Einstellungen ausgeben
-  version         Image-Version
+dockerweb <command>
+  save [N]        database dump and webroot copy to /var/www/backups (N defaults to 0)
+  restore [N]     restore backup N (replace webroot, import database, reload Apache)
+  delete [N]      delete backup N
+  list            list backups
+  wipe [--yes]    empty the webroot and drop all tables (only with STAGE=DEV)
+  fix-perms       set owner/permissions in the webroot (WEBROOT_OWNER, _DIR_MODE, _FILE_MODE)
+  env             all dockerweb variables with their effective value, in .env format
+  db [args]       mariadb client connected to the stage database
+  dump            database dump to stdout
+  config          show the effective dockerweb settings
+  compose         print the docker-compose.yml template
+  env-example     print the .env template with all settings
+  host-files      tar stream with the host updater (see README, "Automatic updates")
+  version         image version
 EOF
 }
 
@@ -182,7 +187,8 @@ case "$c" in
   config)      cmd_config ;;
   compose)     cat /usr/share/dockerweb/docker-compose.yml ;;
   env-example) cat /usr/share/dockerweb/env.example ;;
-  version)     cat /usr/share/dockerweb/build-info 2>/dev/null || echo unbekannt; php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;' ;;
+  host-files)  cmd_host_files ;;
+  version)     cat /usr/share/dockerweb/build-info 2>/dev/null || echo unknown; php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;' ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac

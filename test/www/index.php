@@ -10,6 +10,6 @@ foreach (['memory_limit', 'max_input_vars', 'display_errors', 'opcache.jit', 'da
 }
 $st = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
 echo 'opcache.enable ', ($st && $st['opcache_enabled']) ? '1' : '0', "\n";
-echo 'asset_version ', getenv('PASSWORDSH_ASSET_VERSION') ?: '', "\n";
+echo 'asset_version ', getenv('ASSET_VERSION') ?: '', "\n";
 $gd = gd_info();
-echo 'gd avif ', !empty($gd['AVIF Support']) ? 'ja' : 'nein', ', webp ', !empty($gd['WebP Support']) ? 'ja' : 'nein', "\n";
+echo 'gd avif ', !empty($gd['AVIF Support']) ? 'yes' : 'no', ', webp ', !empty($gd['WebP Support']) ? 'yes' : 'no', "\n";
