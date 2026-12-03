@@ -7,7 +7,7 @@
 
 services:
   web:
-    image: ghcr.io/cpfaffinger/dockerweb:${DOCKERWEB_TAG:-8.5}
+    image: ghcr.io/cpfaffinger/dockerweb:${DOCKERWEB_TAG:-@SERIES_TAG@}
     container_name: web_${STAGENAME}
     hostname: ${CONTAINER_HOSTNAME:-${STAGENAME}.internal}
     # The whole .env goes into the container: database access, dockerweb settings and

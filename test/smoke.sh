@@ -38,21 +38,12 @@ curl -sI http://127.0.0.1:18080/.git/config | head -1 | grep -q ' 403' || fail "
 curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^server: apache\s*$' || fail "Server header reveals version/OS"
 docker exec dw-smoke dockerweb config >/dev/null || fail "dockerweb config"
 docker exec dw-smoke dockerweb version
-docker exec dw-smoke dockerweb compose | grep -q 'ghcr.io/cpfaffinger/dockerweb' || fail "compose template missing"
+docker exec dw-smoke dockerweb compose | grep -qE 'ghcr.io/cpfaffinger/dockerweb:\$\{DOCKERWEB_TAG:-php[0-9]+\}' || fail "compose template missing or without series tag"
 docker exec dw-smoke bash -c 'command -v mariadb-dump msmtp tesseract ocrmypdf pdftk gs snmpget' >/dev/null || fail "tools missing"
 docker exec dw-smoke apache2ctl -t 2>&1 | grep -q 'Syntax OK' || fail "Apache configuration"
 docker exec dw-smoke apache2ctl -k graceful || fail "graceful"
 sleep 2
 wait_http index.php >/dev/null || fail "not reachable after graceful"
-
-echo "== host files (updater)"
-files=$(docker run --rm "$IMG" dockerweb host-files | tar -tvf -)
-echo "$files"
-grep -q ' usr/local/sbin/dockerweb-update$' <<<"$files" || fail "host-files: updater missing"
-grep -E ' usr/local/sbin/dockerweb-update$' <<<"$files" | grep -q '^-rwxr-xr-x root/root' || fail "host-files: updater not 0755 root"
-grep -q ' etc/systemd/system/dockerweb-update.timer$' <<<"$files" || fail "host-files: timer missing"
-grep -q ' etc/systemd/system/dockerweb-update.service$' <<<"$files" || fail "host-files: service missing"
-grep -q '^d' <<<"$files" && fail "host-files must not contain directories"
 
 echo "== dev"
 cleanup

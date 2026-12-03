@@ -1,12 +1,16 @@
 # dockerweb
 
-PHP 8.5 with Apache (mod_php, prefork) as a prebuilt multi-arch image (`linux/amd64`, `linux/arm64`).
+PHP with Apache (mod_php, prefork) as a prebuilt multi-arch image (`linux/amd64`, `linux/arm64`).
 One image for many PHP sites ("stages") on a host: everything site specific lives in a `.env` file next to a
 `docker-compose.yml` that is identical for all stages. Nothing is built on the servers.
 
 ```
-ghcr.io/cpfaffinger/dockerweb:8.5
+ghcr.io/cpfaffinger/dockerweb:php85     # PHP 8.5, gets every rebuild of the 8.5 series
+ghcr.io/cpfaffinger/dockerweb:latest    # newest PHP series (currently 8.5)
 ```
+
+The image never changes itself. The docker host pulls the tag and recreates a container when the
+image behind the tag is new, see [Automatic updates](#automatic-updates).
 
 ## What is in the image
 
@@ -20,13 +24,12 @@ ghcr.io/cpfaffinger/dockerweb:8.5
   `mod_remoteip` with the Cloudflare ranges, security headers, deflate and expires.
 - Logs to stdout/stderr (`docker logs`), health check on `http://localhost/dockerweb-health`.
 - The `dockerweb` command for backups, restore, permissions and database access.
-- The host updater (`dockerweb host-files`), see [Automatic updates](#automatic-updates).
 
 ## A stage directory
 
 ```
 /home/dockerweb/<stage>/
-  docker-compose.yml   # identical for all stages: docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose
+  docker-compose.yml   # identical for all stages: docker run --rm ghcr.io/cpfaffinger/dockerweb:php85 dockerweb compose
   .env                 # everything stage specific
   webroot/             # -> /var/www/html (33:33)
   backups/             # -> /var/www/backups (backup<N>.sql, webroot.backup<N>/)
@@ -61,7 +64,7 @@ WantedBy=multi-user.target
 ## Configuration through the .env
 
 All settings with their defaults are in [`rootfs/usr/share/dockerweb/env.example`](rootfs/usr/share/dockerweb/env.example),
-also available as `docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb env-example`.
+also available as `docker run --rm ghcr.io/cpfaffinger/dockerweb:php85 dockerweb env-example`.
 
 `DOCKERWEB_PROFILE` selects the defaults, every single variable overrides them. An empty variable (`VAR=`)
 means "profile default".
@@ -187,7 +190,7 @@ Apache is reloaded gracefully, which also empties the OPcache; no container rest
 
 ## Image tags
 
-The [GitHub Action](.github/workflows/build.yml) builds the image
+The [GitHub Action](.github/workflows/build.yml) builds one image per PHP series
 
 - on every push to `main`,
 - every 6 hours if `php:8.5-apache` on Docker Hub has a new digest (new PHP release or new Debian base),
@@ -198,30 +201,34 @@ It builds natively on GitHub runners for `linux/amd64` and `linux/arm64` and run
 
 | Tag | Gets | Use |
 |---|---|---|
-| `8.5` | every PHP 8.5 patch release and every rebuild | default for stages |
-| `8.5.13` | rebuilds for this PHP version only (e.g. Debian security updates) | an app needs a specific patch release |
-| `8.5.13-20261203` | nothing, fixed | debugging, rollback |
-| `latest` | will also jump to the next minor version | not for stages |
-| `sha-<commit>` | fixed | tracing a build |
+| `php85` | every rebuild of PHP 8.5 (patch releases, Debian updates, changes in this repo) | default for stages |
+| `latest` | the newest PHP series, also jumps from 8.5 to 8.6 | not for stages |
+
+There are no other tags. After each build the registry keeps only the images behind these tags and deletes
+everything older, so storage does not grow. The exact PHP patch version, build date and commit are labels of
+the image (`docker exec web_<stage> dockerweb version`). Older images stay on a host until they are pruned,
+which is what the updater uses for rollbacks.
+
+A new PHP series (e.g. 8.6) gets its own job in the workflow and the tag `php86`; `latest` moves to it.
+Stages stay on their series until `DOCKERWEB_TAG` in their `.env` is changed.
 
 Set the tag per stage with `DOCKERWEB_TAG` in its `.env`.
 
 ## Automatic updates
 
-A systemd timer on each host pulls the tag of every stage at night and recreates only the containers whose
-image changed. It waits for `healthy` and rolls back to the previous image if the new one does not come up.
+The image does not update itself. A systemd timer on each docker host pulls the tag of every stage at night
+and recreates only the containers whose image changed. It waits for `healthy` and rolls back to the previous image if the new one does not come up.
 Stages are processed one after another; stages that are not running are skipped.
 
-Install or update the host files (only files are written, no directory permissions are touched):
+The updater lives in [`host/`](host/) in this repository, not in the image. Install or update it on a host:
 
 ```bash
-docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb host-files | tar -C / -xf -
-systemctl daemon-reload
-systemctl enable --now dockerweb-update.timer
+curl -fsSL https://raw.githubusercontent.com/cpfaffinger/dockerweb/main/host/install.sh | bash
 ```
 
 This installs `/usr/local/sbin/dockerweb-update`, `dockerweb-update.service`, `dockerweb-update.timer`
-(daily 03:30 plus up to one hour random delay) and `/etc/dockerweb/update.conf.example`.
+(daily 03:30 plus up to one hour random delay) and `/etc/dockerweb/update.conf.example`, then enables the timer. An existing
+`/etc/dockerweb/update.conf` is kept.
 
 | Setting | Where | Default | Meaning |
 |---|---|---|---|
@@ -251,7 +258,7 @@ journalctl -u dockerweb-update      # log of the nightly runs
 3. Add `DOCKERWEB_TAG`, `DOCKERWEB_PROFILE`, `STAGE_HOSTNAME` and the special values of the site
    (e.g. `PHP_MAX_INPUT_VARS`) to the `.env`. If the old container had a different host name, keep it with
    `CONTAINER_HOSTNAME`.
-4. `docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb compose > docker-compose.yml`
+4. `docker run --rm ghcr.io/cpfaffinger/dockerweb:php85 dockerweb compose > docker-compose.yml`
 5. `docker compose pull && docker compose up -d`, check `docker ps` for `healthy` and the site.
 
 The old image stays on the host, so the way back is: copy the old files back and `docker compose up -d`.

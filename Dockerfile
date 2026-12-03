@@ -1,19 +1,21 @@
-# dockerweb - PHP 8.5 + Apache (mod_php, prefork) as a prebuilt image.
+# dockerweb - PHP + Apache (mod_php, prefork) as a prebuilt image, one build per PHP series.
 #
 # Everything that used to be mounted per site as a file (php.ini, Apache overrides, backup
 # scripts) is part of the image. Configuration happens through environment variables from
 # the .env of the stage, see README.md.
 #
-# The GitHub Action sets BASE_IMAGE to the exact digest of php:8.5-apache, so every image can
+# The GitHub Action sets BASE_IMAGE to the exact digest of php:<series>-apache, so every image can
 # be traced back to exactly one base image.
-ARG BASE_IMAGE=php:8.5-apache
+ARG PHP_SERIES=8.5
+ARG BASE_IMAGE=php:${PHP_SERIES}-apache
 FROM ${BASE_IMAGE}
 
+ARG PHP_SERIES
 ARG BASE_DIGEST=unknown
 LABEL org.opencontainers.image.title="dockerweb" \
-      org.opencontainers.image.description="PHP 8.5 + Apache, multi-arch, configured entirely through a .env file" \
+      org.opencontainers.image.description="PHP ${PHP_SERIES} + Apache, multi-arch, configured entirely through a .env file" \
       org.opencontainers.image.source="https://github.com/cpfaffinger/dockerweb" \
-      org.opencontainers.image.base.name="docker.io/library/php:8.5-apache" \
+      org.opencontainers.image.base.name="docker.io/library/php:${PHP_SERIES}-apache" \
       org.opencontainers.image.base.digest="${BASE_DIGEST}"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -62,10 +64,11 @@ RUN a2enmod remoteip rewrite headers deflate expires && \
     sed -i -E 's#^(\s*CustomLog .*access\.log combined)\s*$#\1 env=!dockerweb_nolog#' /etc/apache2/sites-available/000-default.conf && \
     grep -q 'env=!dockerweb_nolog' /etc/apache2/sites-available/000-default.conf
 
+# The compose and .env templates default to the rolling tag of this series (php85 for 8.5).
 COPY rootfs/ /
-RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint \
-      /usr/share/dockerweb/host/usr/local/sbin/dockerweb-update && \
-    bash -n /usr/share/dockerweb/host/usr/local/sbin/dockerweb-update && \
+RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint && \
+    sed -i "s/@SERIES_TAG@/php${PHP_SERIES//./}/g" /usr/share/dockerweb/docker-compose.yml /usr/share/dockerweb/env.example && \
+    ! grep -q '@SERIES_TAG@' /usr/share/dockerweb/docker-compose.yml /usr/share/dockerweb/env.example && \
     /usr/local/bin/dockerweb-entrypoint --render-only && \
     apache2ctl -t && \
     DOCKERWEB_PROFILE=dev /usr/local/bin/dockerweb-entrypoint --render-only && \
@@ -74,7 +77,7 @@ RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint \
 
 ARG IMAGE_VERSION=local
 ARG BUILD_DATE=unknown
-RUN echo "dockerweb ${IMAGE_VERSION}, PHP $(php -r 'echo PHP_VERSION;'), base php:8.5-apache@${BASE_DIGEST}, built ${BUILD_DATE}" \
+RUN echo "dockerweb ${IMAGE_VERSION}, PHP $(php -r 'echo PHP_VERSION;'), base php:${PHP_SERIES}-apache@${BASE_DIGEST}, built ${BUILD_DATE}" \
       > /usr/share/dockerweb/build-info
 
 ENV DOCKERWEB_PROFILE=prd \

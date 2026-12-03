@@ -146,13 +146,6 @@ cmd_env() {
   cat /run/dockerweb/env
 }
 
-# Host files (updater script, systemd service and timer) as a tar stream. Only files, no
-# directories, so extracting never touches permissions of existing host directories.
-cmd_host_files() {
-  local root=/usr/share/dockerweb/host
-  ( cd "$root" && find . -type f | sed 's#^\./##' | sort | tar -cf - --no-recursion --owner=0 --group=0 -T - )
-}
-
 usage() {
   cat <<'EOF'
 dockerweb <command>
@@ -168,7 +161,6 @@ dockerweb <command>
   config          show the effective dockerweb settings
   compose         print the docker-compose.yml template
   env-example     print the .env template with all settings
-  host-files      tar stream with the host updater (see README, "Automatic updates")
   version         image version
 EOF
 }
@@ -187,7 +179,6 @@ case "$c" in
   config)      cmd_config ;;
   compose)     cat /usr/share/dockerweb/docker-compose.yml ;;
   env-example) cat /usr/share/dockerweb/env.example ;;
-  host-files)  cmd_host_files ;;
   version)     cat /usr/share/dockerweb/build-info 2>/dev/null || echo unknown; php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;' ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;

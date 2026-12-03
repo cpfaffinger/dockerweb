@@ -1,0 +1,199 @@
+name: image
+
+# Builds, tests and publishes one PHP series of the image. Called by build.yml.
+# Tags: php<series without dot> (e.g. php85) and, for the newest series, latest. Nothing else:
+# patch versions and build dates are only kept as image labels (dockerweb version).
+
+on:
+  workflow_call:
+    inputs:
+      series:
+        description: "PHP series, e.g. 8.5"
+        type: string
+        required: true
+      latest:
+        description: "Also tag latest (only the newest series)"
+        type: boolean
+        default: false
+      force:
+        description: "Build even without a new base image"
+        type: boolean
+        default: false
+
+env:
+  BASE: docker.io/library/php:${{ inputs.series }}-apache
+  PHP_SERIES: ${{ inputs.series }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      base_digest: ${{ steps.base.outputs.digest }}
+      php_version: ${{ steps.base.outputs.php_version }}
+      image: ${{ steps.base.outputs.image }}
+      tag: ${{ steps.base.outputs.tag }}
+    steps:
+      - name: Query the base image on Docker Hub
+        id: base
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dockerweb"
+          digest=$(docker buildx imagetools inspect "$BASE" --format '{{json .Manifest}}' | jq -r .digest)
+          php_version=$(skopeo inspect --override-os linux --override-arch amd64 "docker://$BASE" \
+            | jq -r '.Env[] | select(startswith("PHP_VERSION=")) | sub("PHP_VERSION=";"")')
+          [[ "$digest" == sha256:* ]] || { echo "no digest for $BASE"; exit 1; }
+          [[ "$php_version" == ${PHP_SERIES}.* ]] || { echo "unexpected PHP version '$php_version'"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "php_version=$php_version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tag=php${PHP_SERIES//./}" >> "$GITHUB_OUTPUT"
+          echo "base: $BASE@$digest (PHP $php_version)"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          DIGEST: ${{ steps.base.outputs.digest }}
+          IMAGE: ${{ steps.base.outputs.image }}
+          TAG: ${{ steps.base.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          current=$(skopeo inspect --override-os linux --override-arch amd64 "docker://$IMAGE:$TAG" 2>/dev/null \
+            | jq -r '.Labels["org.opencontainers.image.base.digest"] // ""' || true)
+          echo "current image is based on: ${current:-<none>}"
+          build=false
+          if [ "$EVENT" = push ]; then build=true; fi
+          if [ "$FORCE" = true ]; then build=true; fi
+          if [ "$current" != "$DIGEST" ]; then build=true; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "### Base $BASE" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Docker Hub: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ghcr.io $TAG: \`${current:-none}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- build: **$build**" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      BASE_DIGEST: ${{ needs.check.outputs.base_digest }}
+      PHP_VERSION: ${{ needs.check.outputs.php_version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Platform id
+        run: |
+          p='${{ matrix.platform }}'
+          echo "PAIR=${{ needs.check.outputs.tag }}-${p//\//-}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+          echo "IMAGE_VERSION=${PHP_VERSION}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (local, for testing)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: dockerweb:test
+          build-args: |
+            PHP_SERIES=${{ env.PHP_SERIES }}
+            BASE_IMAGE=${{ env.BASE }}@${{ env.BASE_DIGEST }}
+            BASE_DIGEST=${{ env.BASE_DIGEST }}
+            IMAGE_VERSION=${{ env.IMAGE_VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+          cache-from: type=gha,scope=${{ env.PAIR }}
+          cache-to: type=gha,scope=${{ env.PAIR }},mode=max
+
+      - name: Smoke test
+        run: test/smoke.sh dockerweb:test
+
+      - name: Push by digest
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            PHP_SERIES=${{ env.PHP_SERIES }}
+            BASE_IMAGE=${{ env.BASE }}@${{ env.BASE_DIGEST }}
+            BASE_DIGEST=${{ env.BASE_DIGEST }}
+            IMAGE_VERSION=${{ env.IMAGE_VERSION }}
+            BUILD_DATE=${{ env.BUILD_DATE }}
+          labels: |
+            org.opencontainers.image.version=${{ env.IMAGE_VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+          cache-from: type=gha,scope=${{ env.PAIR }}
+          provenance: false
+          sbom: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Remember digest
+        run: |
+          mkdir -p /tmp/digests
+          d='${{ steps.push.outputs.digest }}'
+          touch "/tmp/digests/${d#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ env.PAIR }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      PHP_VERSION: ${{ needs.check.outputs.php_version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests
+          pattern: digest-${{ needs.check.outputs.tag }}-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch image with tags
+        working-directory: /tmp/digests
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          LATEST: ${{ inputs.latest }}
+        run: |
+          set -euo pipefail
+          tags=(-t "$IMAGE:$TAG")
+          [ "$LATEST" = true ] && tags+=(-t "$IMAGE:latest")
+          docker buildx imagetools create "${tags[@]}" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+          {
+            echo "### Published PHP $PHP_VERSION"
+            echo "- \`$IMAGE:$TAG\`$([ "$LATEST" = true ] && echo ", \`:latest\`")"
+            echo "- platforms: linux/amd64, linux/arm64"
+          } >> "$GITHUB_STEP_SUMMARY"

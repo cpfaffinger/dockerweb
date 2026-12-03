@@ -2,12 +2,12 @@
 # dockerweb-update - host side updater for dockerweb stages.
 #
 # For every stage directory below $BASE that uses the dockerweb image:
-#   1. pull the image tag of the stage (DOCKERWEB_TAG in its .env, e.g. 8.5)
+#   1. pull the image tag of the stage (DOCKERWEB_TAG in its .env, e.g. php85)
 #   2. if the image changed and is at least MIN_AGE old: recreate the container (docker compose up -d)
 #   3. wait until the container is healthy; otherwise roll back to the previous image
 # Stages are processed one after another. Stages that are not running are skipped.
 #
-# Installed with:  docker run --rm ghcr.io/cpfaffinger/dockerweb:8.5 dockerweb host-files | tar -C / -xf -
+# Runs on the docker host, not in the image. Installed with host/install.sh from the repository.
 # Run by:          dockerweb-update.timer (nightly), or by hand: dockerweb-update [--dry-run] [stage ...]
 #
 # Settings (all optional) in /etc/dockerweb/update.conf, per stage in its .env:
