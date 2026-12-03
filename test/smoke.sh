@@ -97,6 +97,37 @@ sleep 4
 docker logs dw-smoke 2>&1 | grep -q 'dockerweb fix-perms: Webroot' || fail "fix-perms-Meldung fehlt im Log"
 docker exec dw-smoke bash -c 'grep -q "^Umask:.*0007" /proc/$(pgrep -o apache2)/status' || fail "WEBROOT_UMASK wirkt nicht"
 
+echo "== Healthcheck-Endpunkt"
+cleanup
+docker run -d --name dw-smoke -p 127.0.0.1:18080:80 "$IMG" >/dev/null
+sleep 3
+[ "$(docker exec dw-smoke curl -fsS http://localhost/dockerweb-health)" = ok ] || fail "dockerweb-health intern"
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/dockerweb-health)" = 403 ] || fail "dockerweb-health von aussen erreichbar"
+docker exec dw-smoke curl -fsS -o /dev/null http://localhost/dockerweb-health
+sleep 1
+docker logs dw-smoke 2>&1 | grep -q 'GET /dockerweb-health' && fail "Healthcheck steht im Access-Log"
+docker exec dw-smoke grep -q '^EnableSendfile On' /etc/apache2/conf-enabled/99-dockerweb.conf || fail "EnableSendfile"
+
+echo "== Mail: Vorgabe und Smarthost mit Anmeldung"
+SINKLOG=$(mktemp); python3 "$DIR/smtpsink.py" 2525 "$SINKLOG" & SINKPID=$!
+trap 'cleanup; kill $SINKPID 2>/dev/null || true' EXIT
+sleep 1
+sendtest() { docker run --rm --network host -e MAIL_RELAY_HOST=127.0.0.1 -e MAIL_RELAY_PORT=2525 "$@" "$IMG" bash -c \
+  'dockerweb-entrypoint true && runuser -u www-data -- php -r "exit(mail(\"to@example.com\",\"Betreff\",\"Text\") ? 0 : 1);"' 2>&1; }
+out=$(sendtest) || fail "mail() mit Vorgabe: $out"
+grep -q 'cannot log' <<<"$out" && fail "msmtp-Logwarnung: $out"
+grep -q '^C: EHLO gleesh.net$' "$SINKLOG" || fail "EHLO nicht aus MAIL_FROM"
+grep -q '^C: MAIL FROM:<noreply@gleesh.net>' "$SINKLOG" || fail "Umschlag-Absender"
+grep -q '^    From: noreply@gleesh.net$' "$SINKLOG" || fail "From-Header"
+: > "$SINKLOG"
+out=$(sendtest -e MAIL_RELAY_USER=smtpuser -e 'MAIL_RELAY_PASSWORD=p w#"x \ y' -e MAIL_RELAY_AUTH=plain \
+  -e MAIL_FROM=web@example.org -e 'MAIL_FROM_NAME=Test Stage') || fail "mail() mit Anmeldung: $out"
+cat "$SINKLOG"
+grep -qF "AUTH PLAIN user=smtpuser password='p w#\"x \\\\ y'" "$SINKLOG" || fail "Anmeldung am Smarthost"
+grep -q '^C: MAIL FROM:<web@example.org>' "$SINKLOG" || fail "MAIL_FROM"
+grep -q '^    From: "\?Test Stage"\? <web@example.org>$' "$SINKLOG" || fail "MAIL_FROM_NAME"
+kill $SINKPID 2>/dev/null || true
+
 echo "== ungueltiges Profil muss scheitern"
 if docker run --rm -e DOCKERWEB_PROFILE=xyz "$IMG" true 2>/dev/null; then fail "ungueltiges Profil wurde akzeptiert"; fi
 

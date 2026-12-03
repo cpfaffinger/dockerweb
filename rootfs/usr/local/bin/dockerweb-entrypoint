@@ -150,29 +150,63 @@ mkdir -p "$PHP_SESSION_SAVE_PATH" && chmod 1777 "$PHP_SESSION_SAVE_PATH" 2>/dev/
 rm -f /usr/local/etc/php/conf.d/php-sendmail.ini
 
 # ---------------------------------------------------------------- Mail (msmtp)
+# Vorgabe wie bisher: Postfix am Host (host.docker.internal:25), ohne TLS und Anmeldung.
+# Optional ein entfernter Smarthost: MAIL_RELAY_HOST/_PORT/_TLS/_USER/_PASSWORD.
 section "Mail (msmtp, PHP mail())"
 def MAIL_RELAY_HOST "host.docker.internal" "host.docker.internal"
 def MAIL_RELAY_PORT "25" "25"
-def MAIL_FROM       "noreply@gleesh.net" "noreply@gleesh.net"
-def MAIL_RELAY_TLS  "off" "off"            # off | on (SMTPS) | starttls
+def MAIL_RELAY_TLS  "off" "off"            # off | starttls (meist Port 587) | on (SMTPS, meist 465)
+def MAIL_RELAY_TLS_CERTCHECK "on" "on"
 opt MAIL_RELAY_USER
 opt MAIL_RELAY_PASSWORD
-case "${MAIL_RELAY_TLS,,}" in
-  off|0|no|false) mtls='tls off' ;;
-  starttls)       mtls=$'tls on\ntls_starttls on\ntls_trust_file /etc/ssl/certs/ca-certificates.crt' ;;
-  on|1|yes|true)  mtls=$'tls on\ntls_starttls off\ntls_trust_file /etc/ssl/certs/ca-certificates.crt' ;;
-  *) echo "dockerweb: MAIL_RELAY_TLS='$MAIL_RELAY_TLS' ist ungueltig (off, on, starttls)" >&2; exit 1 ;;
-esac
-if [ -n "${MAIL_RELAY_USER:-}" ]; then
-  mauth=$(printf 'auth on\nuser %s\npassword %s' "$MAIL_RELAY_USER" "${MAIL_RELAY_PASSWORD:-}")
-else
-  mauth='auth off'
+def MAIL_RELAY_AUTH "on" "on"              # on = beste Methode, sonst plain, login, cram-md5, ...
+def MAIL_FROM       "noreply@gleesh.net" "noreply@gleesh.net"
+opt MAIL_FROM_NAME
+def MAIL_HELO       "${MAIL_FROM##*@}" "${MAIL_FROM##*@}"
+def MAIL_LOG        "off" "off"            # off | stdout | Dateipfad
+# Wert fuer msmtprc in Anfuehrungszeichen. msmtp entfernt nur die aeusseren Anfuehrungszeichen und
+# kennt keine Escapes, damit kommen Leerzeichen, #, " und \ unveraendert an (getestet mit 1.8.28).
+mq() { printf '"%s"' "$1"; }
+{
+  echo "# erzeugt von dockerweb-entrypoint – nicht von Hand aendern"
+  echo "defaults"
+  echo "syslog off"
+  case "${MAIL_LOG,,}" in
+    off|0|no|false|"") ;;
+    stdout|-)          echo "logfile -" ;;
+    /*)                echo "logfile $(mq "$MAIL_LOG")" ;;
+    *) echo "dockerweb: MAIL_LOG='$MAIL_LOG' ist ungueltig (off, stdout, /pfad)" >&2; exit 1 ;;
+  esac
+  echo "account default"
+  echo "host $MAIL_RELAY_HOST"
+  echo "port $MAIL_RELAY_PORT"
+  echo "domain $MAIL_HELO"
+  case "${MAIL_RELAY_TLS,,}" in
+    off|0|no|false) echo "tls off" ;;
+    starttls)       printf 'tls on\ntls_starttls on\ntls_trust_file /etc/ssl/certs/ca-certificates.crt\n' ;;
+    on|1|yes|true)  printf 'tls on\ntls_starttls off\ntls_trust_file /etc/ssl/certs/ca-certificates.crt\n' ;;
+    *) echo "dockerweb: MAIL_RELAY_TLS='$MAIL_RELAY_TLS' ist ungueltig (off, on, starttls)" >&2; exit 1 ;;
+  esac
+  echo "tls_certcheck $(onoff "$MAIL_RELAY_TLS_CERTCHECK" | tr 'A-Z' 'a-z')"
+  if [ -n "${MAIL_RELAY_USER:-}" ]; then
+    echo "auth ${MAIL_RELAY_AUTH,,}"
+    echo "user $(mq "$MAIL_RELAY_USER")"
+    echo "password $(mq "${MAIL_RELAY_PASSWORD:-}")"
+  else
+    echo "auth off"
+  fi
+  # Umschlag-Absender; ein -f der App hat Vorrang. Fehlt der From:-Header, setzt msmtp ihn.
+  echo "from $MAIL_FROM"
+  echo "allow_from_override on"
+  echo "set_from_header auto"
+  [ -n "${MAIL_FROM_NAME:-}" ] && echo "from_full_name $(mq "$MAIL_FROM_NAME")"
+  echo "undisclosed_recipients off"
+} > /etc/msmtprc
+if [ -n "${MAIL_RELAY_USER:-}" ] && [ "${MAIL_RELAY_TLS,,}" = off ] && [ "${MAIL_RELAY_AUTH,,}" = on ]; then
+  echo "dockerweb: Warnung: Anmeldung ohne TLS – msmtp sendet das Passwort so nicht. MAIL_RELAY_TLS=starttls setzen." >&2
 fi
-printf 'defaults\n%s\n%s\nlogfile /proc/self/fd/2\nhost %s\nport %s\nfrom %s\naccount default\n' \
-  "$mauth" "$mtls" "$MAIL_RELAY_HOST" "$MAIL_RELAY_PORT" "$MAIL_FROM" > /etc/msmtprc
 # PHP ruft sendmail als www-data auf; mit Passwort nur fuer root und www-data lesbar
-if [ -n "${MAIL_RELAY_USER:-}" ]; then chown root:33 /etc/msmtprc; chmod 0640 /etc/msmtprc; else chmod 0644 /etc/msmtprc; fi
-unset mauth mtls
+if [ -n "${MAIL_RELAY_USER:-}" ]; then chown root:33 /etc/msmtprc; chmod 0640 /etc/msmtprc; else chown root:root /etc/msmtprc; chmod 0644 /etc/msmtprc; fi
 
 # ---------------------------------------------------------------- Apache
 section "Apache"
@@ -187,6 +221,7 @@ def APACHE_KEEPALIVE                  "On"    "On"
 def APACHE_KEEPALIVE_TIMEOUT          "2"     "2"
 def APACHE_MAX_KEEPALIVE_REQUESTS     "100"   "100"
 def APACHE_TIMEOUT                    "300"   "300"
+def APACHE_SENDFILE                   "On"    "On"
 def APACHE_LOG_LEVEL                  "warn"  "info"
 def APACHE_ACCESS_LOG_FORMAT          "standard" "extended"
 def APACHE_ERROR_LOG_VERBOSE          "0"     "1"
@@ -222,6 +257,15 @@ LogLevel $APACHE_LOG_LEVEL
 <FilesMatch "^composer">
 	Require all denied
 </FilesMatch>
+
+EnableSendfile $(onoff "$APACHE_SENDFILE")
+
+# Interner Healthcheck (Docker HEALTHCHECK): nur von localhost, nicht im Access-Log
+Alias /dockerweb-health /usr/share/dockerweb/health.php
+<Location "/dockerweb-health">
+	Require local
+</Location>
+SetEnvIf Request_URI "^/dockerweb-health$" dockerweb_nolog
 
 KeepAlive $(onoff "$APACHE_KEEPALIVE")
 KeepAliveTimeout $APACHE_KEEPALIVE_TIMEOUT

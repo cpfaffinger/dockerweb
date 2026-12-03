@@ -59,7 +59,9 @@ RUN a2enmod remoteip rewrite headers deflate expires && \
     ln -sf /dev/stderr /var/log/apache2/error.log && \
     ln -sf /dev/stdout /var/log/apache2/other_vhosts_access.log && \
     mkdir -p /var/lib/php/sessions /var/www/backups && \
-    chmod 1777 /var/lib/php/sessions
+    chmod 1777 /var/lib/php/sessions && \
+    sed -i -E 's#^(\s*CustomLog .*access\.log combined)\s*$#\1 env=!dockerweb_nolog#' /etc/apache2/sites-available/000-default.conf && \
+    grep -q 'env=!dockerweb_nolog' /etc/apache2/sites-available/000-default.conf
 
 COPY rootfs/ /
 RUN chmod 0755 /usr/local/bin/dockerweb /usr/local/bin/dockerweb-entrypoint && \
@@ -79,7 +81,7 @@ ENV DOCKERWEB_PROFILE=prd \
 
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-  CMD curl -fsS -o /dev/null "http://localhost${HEALTHCHECK_PATH:-/}" || exit 1
+  CMD curl -fsS -o /dev/null "http://localhost${HEALTHCHECK_PATH:-/dockerweb-health}" || exit 1
 
 ENTRYPOINT ["/usr/local/bin/dockerweb-entrypoint"]
 CMD ["apache2-foreground"]

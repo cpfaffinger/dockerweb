@@ -22,7 +22,7 @@ Das Image ist öffentlich und enthält keine Geheimnisse. Zugangsdaten stehen we
 - Basis-`php.ini` aus `_template_php85_prd`
 - Apache-Konfiguration: Echte Client-IP hinter nginx und Cloudflare (mod_remoteip), Security-Header,
   Sperre für `.git`/`.svn`/`.idea`/`composer*`, deflate, expires
-- Logs auf stdout/stderr (`docker logs`), Healthcheck auf `http://localhost/`
+- Logs auf stdout/stderr (`docker logs`), Healthcheck auf `http://localhost/dockerweb-health` (siehe unten)
 - Werkzeug `dockerweb` für Sicherung, Wiederherstellung und Diagnose
 
 ## Stage-Ordner
@@ -104,6 +104,54 @@ docker exec web_<stage> dockerweb env      # alle Variablen mit wirksamem Wert, 
 ```
 
 `dockerweb env` listet auch die optionalen Variablen ohne Wert. Passwörter erscheinen nur als `***`.
+
+## Mail
+
+PHP `mail()` geht über msmtp (`/usr/sbin/sendmail`). Vorgabe wie bisher: Postfix am Host
+(`host.docker.internal:25`), ohne TLS und Anmeldung.
+
+Absender: Umschlag und `From:`-Header sind `MAIL_FROM` (Vorgabe `noreply@gleesh.net`), nicht `www-data@localhost`.
+Setzt die App selbst einen `From:`-Header oder `-f`, gilt der der App. `MAIL_FROM_NAME` ergänzt einen Anzeigenamen.
+Im `EHLO` meldet sich der Container mit der Domain aus `MAIL_FROM` (`MAIL_HELO`), nicht mit `localhost`.
+
+Entfernter Smarthost statt Postfix am Host:
+
+```ini
+MAIL_RELAY_HOST=smtp.example.com
+MAIL_RELAY_PORT=587
+MAIL_RELAY_TLS=starttls          # 465: on
+MAIL_RELAY_USER=web@example.com
+MAIL_RELAY_PASSWORD=geheim       # Sonderzeichen ohne Escapes, keine Anfuehrungszeichen noetig
+#MAIL_RELAY_AUTH=on              # oder plain, login, cram-md5 ...
+#MAIL_RELAY_TLS_CERTCHECK=on
+```
+
+Mit Passwort ist `/etc/msmtprc` nur für root und www-data lesbar, `dockerweb env` zeigt es als `***`.
+Ohne TLS schickt msmtp bei `MAIL_RELAY_AUTH=on` kein Passwort; der Container warnt dann beim Start.
+Fehler beim Versand stehen im Error-Log (`docker logs`). Ein Protokoll jeder Mail gibt es mit `MAIL_LOG=stdout`.
+
+## Healthcheck
+
+Docker prüft alle 30 s `http://localhost/dockerweb-health`. Das ist eine kleine PHP-Datei im Image, nicht die App:
+Sie zeigt, ob Apache und PHP antworten, belastet die App nicht und steht nicht im Access-Log. Von außen ist sie
+gesperrt (403). Soll der Healthcheck die App mitprüfen: `HEALTHCHECK_PATH=/` (oder eine eigene Statusseite).
+
+## Performance
+
+Schon eingestellt: OPcache mit 256 MB und JIT (prd), `realpath_cache` 4 MB / 24 h, `EnableSendfile On` für
+statische Dateien, deflate und expires (prd), kurzes KeepAlive (2 s) gegen belegte Worker, Healthcheck ohne App.
+
+Bewusst nicht gemacht:
+
+- Apache-Module abschalten (autoindex, negotiation, status …): spart pro Worker kaum Speicher, aber eine
+  `.htaccess` mit `IndexOptions` oder `Options +MultiViews` würde dann mit 500 abbrechen.
+- `opcache.enable_file_override`: `file_exists()` auf PHP-Dateien käme aus dem Cache. Kleiner Gewinn, kann
+  Apps verwirren, die Dateien zur Laufzeit anlegen und löschen. Bei Bedarf über `PHP_INI_EXTRA`.
+- php-fpm mit `mpm_event` statt mod_php mit prefork: der größte mögliche Schritt (weniger Speicher pro
+  Verbindung, Worker getrennt von PHP), aber ein anderer Aufbau. Eigenes Thema.
+
+Pro Stage sinnvoll: `APACHE_ALLOW_OVERRIDE=None`, wenn die App keine `.htaccess` braucht. Apache sucht dann
+nicht in jedem Ordner danach.
 
 ## Rechte im Webroot
 
