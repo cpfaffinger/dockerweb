@@ -55,6 +55,48 @@ grep -q '^memory_limit 256M$' <<<"$out" || fail "dev: memory_limit"
 grep -q '^opcache.enable 0$' <<<"$out" || grep -q '^opcache.enable $' <<<"$out" || fail "dev: OPcache sollte aus sein"
 grep -q '^display_errors 1$' <<<"$out" || fail "dev: display_errors"
 
+echo "== Webroot-Rechte, Sperren, wipe-Schutz, env"
+cleanup
+docker run -d --name dw-smoke -p 127.0.0.1:18080:80 -e STAGE=DEV \
+  -e WEBROOT_FILE_MODE=660 -e MAIL_RELAY_USER=u -e MAIL_RELAY_PASSWORD=geheim123 "$IMG" >/dev/null
+wait_http "" >/dev/null || true
+docker exec dw-smoke bash -c 'cd /var/www/html && rm -f index.html && mkdir -p sub/.git && echo "<?php echo 1;" > index.php &&
+  echo X=1 > .env && echo dump > alt.sql && echo x > sub/datei.txt && echo y > sub/.git/config && chmod 600 sub/datei.txt'
+docker exec dw-smoke dockerweb fix-perms
+[ "$(docker exec dw-smoke stat -c '%u:%g %a' /var/www/html/sub/datei.txt)" = "33:33 660" ] || fail "fix-perms Datei"
+[ "$(docker exec dw-smoke stat -c '%u:%g %a' /var/www/html/sub)" = "33:33 770" ] || fail "fix-perms Ordner"
+code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18080/$1"; }
+[ "$(code index.php)" = 200 ] || fail "index.php nach fix-perms"
+[ "$(code .env)" = 403 ] || fail ".env nicht gesperrt"
+[ "$(code alt.sql)" = 403 ] || fail ".sql nicht gesperrt"
+[ "$(code sub/.git/config)" = 403 ] || fail ".git im Unterordner nicht gesperrt"
+[ "$(code sub/datei.txt)" = 200 ] || fail "normale Datei gesperrt"
+curl -fsSI http://127.0.0.1:18080/index.php | grep -qi '^referrer-policy: strict-origin-when-cross-origin' || fail "Referrer-Policy fehlt"
+docker exec dw-smoke dockerweb env > /tmp/dw-env.txt
+grep -q '^PHP_MEMORY_LIMIT=1G$' /tmp/dw-env.txt || fail "env: PHP_MEMORY_LIMIT"
+grep -q '^WEBROOT_FILE_MODE=660$' /tmp/dw-env.txt || fail "env: WEBROOT_FILE_MODE"
+grep -q '^PHP_OPEN_BASEDIR=$' /tmp/dw-env.txt || fail "env: optionale Variablen fehlen"
+grep -q 'geheim123' /tmp/dw-env.txt && fail "env gibt Passwort aus"
+docker exec dw-smoke grep -q '^auth on' /etc/msmtprc || fail "Mail-Auth"
+[ "$(docker exec dw-smoke stat -c '%U:%G %a' /etc/msmtprc)" = "root:www-data 640" ] || fail "msmtprc-Rechte"
+docker exec dw-smoke runuser -u www-data -- cat /etc/msmtprc >/dev/null || fail "www-data kann msmtprc nicht lesen"
+out=$(docker exec -e STAGE=PRD dw-smoke dockerweb wipe --yes 2>&1) && fail "wipe auf PRD erlaubt"
+grep -q 'nur auf Stages mit STAGE=DEV' <<<"$out" || fail "wipe: falsche Meldung: $out"
+out=$(docker exec dw-smoke dockerweb wipe --yes 2>&1) && fail "wipe ohne DB sollte scheitern"
+grep -q 'DBNAME/DBUSER fehlen' <<<"$out" || fail "wipe auf DEV blockiert: $out"
+docker exec dw-smoke test -f /var/www/html/index.php || fail "wipe hat trotz Sperre geloescht"
+
+echo "== WEBROOT_FIX_PERMS=start"
+cleanup
+docker run -d --name dw-smoke -e WEBROOT_FIX_PERMS=start -e WEBROOT_UMASK=0007 "$IMG" >/dev/null
+sleep 3
+docker exec dw-smoke bash -c 'mkdir -p /var/www/html/a/b && touch /var/www/html/a/b/root.txt'
+docker restart dw-smoke >/dev/null
+sleep 4
+[ "$(docker exec dw-smoke stat -c '%u:%g %a' /var/www/html/a/b/root.txt)" = "33:33 770" ] || fail "fix-perms beim Start hat nicht gewirkt"
+docker logs dw-smoke 2>&1 | grep -q 'dockerweb fix-perms: Webroot' || fail "fix-perms-Meldung fehlt im Log"
+docker exec dw-smoke bash -c 'grep -q "^Umask:.*0007" /proc/$(pgrep -o apache2)/status' || fail "WEBROOT_UMASK wirkt nicht"
+
 echo "== ungueltiges Profil muss scheitern"
 if docker run --rm -e DOCKERWEB_PROFILE=xyz "$IMG" true 2>/dev/null; then fail "ungueltiges Profil wurde akzeptiert"; fi
 

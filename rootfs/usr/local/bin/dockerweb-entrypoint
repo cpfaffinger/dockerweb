@@ -22,6 +22,20 @@ case "$PROFILE" in
 esac
 
 SUMMARY=()
+ENVOUT=()   # vollstaendige Liste fuer "dockerweb env"
+
+# Wert fuer eine .env-Zeile; Passwoerter werden nie ausgegeben
+envval() {
+  local var=$1 val=${!1:-}
+  case "$var" in *PASSWORD*|*SECRET*|*TOKEN*) [ -n "$val" ] && val='***' ;; esac
+  if [[ "$val" =~ [[:space:]\"\'\\\$#] ]]; then
+    val=${val//\\/\\\\}; val=${val//\"/\\\"}; val=${val//\$/\\\$}
+    printf '"%s"' "$val"
+  else
+    printf '%s' "$val"
+  fi
+}
+section() { ENVOUT+=("" "# ---- $1"); }
 
 # def VAR prd-Wert dev-Wert  -> setzt VAR auf die Profil-Vorgabe, wenn leer/ungesetzt
 def() {
@@ -31,6 +45,14 @@ def() {
   fi
   export "${var?}"
   SUMMARY+=("$var=${!var}")
+  ENVOUT+=("$var=$(envval "$var")")
+}
+
+# opt VAR  -> optionale Einstellung ohne Vorgabe; leer = nicht verwendet
+opt() {
+  local var=$1
+  [ -n "${!var:-}" ] && SUMMARY+=("$var=$(envval "$var")")
+  ENVOUT+=("$var=$(envval "$var")")
 }
 
 bool01() { case "${1,,}" in 1|on|true|yes) echo 1 ;; *) echo 0 ;; esac; }
@@ -39,6 +61,12 @@ onoff()  { case "${1,,}" in 1|on|true|yes) echo On ;; *) echo Off ;; esac; }
 unescape() { printf '%b' "$1"; }
 
 # ---------------------------------------------------------------- allgemein
+ENVOUT+=("DOCKERWEB_PROFILE=$PROFILE")
+section "Container (wirkt ueber docker-compose.yml)"
+for v in DOCKERWEB_TAG MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH; do opt "$v"; done
+section "Datenbank-Client (dockerweb save/restore/db)"
+for v in DBPORT DB_SSL_VERIFY DB_CLIENT_OPTS; do opt "$v"; done
+section "Allgemein"
 def TZ                    "Europe/Vienna"       "Europe/Vienna"
 if [ -f "/usr/share/zoneinfo/$TZ" ]; then
   ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime && echo "$TZ" > /etc/timezone
@@ -82,12 +110,16 @@ PHP_MAP=(
   "PHP_OPCACHE_MAX_WASTED_PERCENTAGE      opcache.max_wasted_percentage         10                  10"
   "PHP_OPCACHE_JIT                        opcache.jit                           function            disable"
   "PHP_OPCACHE_JIT_BUFFER_SIZE            opcache.jit_buffer_size               64M                 0"
+  "PHP_EXPOSE_PHP                         expose_php                            Off                 Off"
+  "PHP_ALLOW_URL_FOPEN                    allow_url_fopen                       On                  On"
+  "PHP_FILE_UPLOADS                       file_uploads                          On                  On"
+  "PHP_SESSION_USE_STRICT_MODE            session.use_strict_mode               1                   1"
+  "PHP_SESSION_COOKIE_HTTPONLY            session.cookie_httponly               1                   1"
+  "PHP_SESSION_GC_PROBABILITY             session.gc_probability                1                   1"
 )
-def PHP_ERROR_REPORTING   "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED" "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED"
-def PHP_DATE_TIMEZONE     "$TZ" "$TZ"
-def PHP_SESSION_SAVE_PATH "/var/lib/php/sessions" "/var/lib/php/sessions"
 
 PHP_INI=/usr/local/etc/php/conf.d/zz-dockerweb.ini
+section "PHP"
 {
   echo "; erzeugt von dockerweb-entrypoint ($(date -Is)), Profil $PROFILE – nicht von Hand aendern"
   for row in "${PHP_MAP[@]}"; do
@@ -95,28 +127,56 @@ PHP_INI=/usr/local/etc/php/conf.d/zz-dockerweb.ini
     def "$var" "$prd" "$dev"
     echo "$key = ${!var}"
   done
+  def PHP_ERROR_REPORTING   "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED" "E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED"
+  def PHP_DATE_TIMEZONE     "$TZ" "$TZ"
+  def PHP_SESSION_SAVE_PATH "/var/lib/php/sessions" "/var/lib/php/sessions"
+  def PHP_SENDMAIL_PATH     "/usr/sbin/sendmail -i -t" "/usr/sbin/sendmail -i -t"
   echo "error_reporting = $PHP_ERROR_REPORTING"
   echo "date.timezone = \"$PHP_DATE_TIMEZONE\""
   echo "session.save_path = \"$PHP_SESSION_SAVE_PATH\""
-  echo 'sendmail_path = "/usr/sbin/sendmail -i -t"'
+  echo "sendmail_path = \"$PHP_SENDMAIL_PATH\""
+  # optional, ohne Vorgabe (Achtung: exec/shell_exec brauchen OCR/PDF-Werkzeuge)
+  opt PHP_DISABLE_FUNCTIONS
+  [ -n "${PHP_DISABLE_FUNCTIONS:-}" ] && echo "disable_functions = \"$PHP_DISABLE_FUNCTIONS\""
+  opt PHP_OPEN_BASEDIR
+  [ -n "${PHP_OPEN_BASEDIR:-}" ] && echo "open_basedir = \"$PHP_OPEN_BASEDIR\""
+  opt PHP_INI_EXTRA
   if [ -n "${PHP_INI_EXTRA:-}" ]; then
     echo "; PHP_INI_EXTRA"
     unescape "$PHP_INI_EXTRA"; echo
-    SUMMARY+=("PHP_INI_EXTRA=(gesetzt)")
   fi
 } > "$PHP_INI"
 mkdir -p "$PHP_SESSION_SAVE_PATH" && chmod 1777 "$PHP_SESSION_SAVE_PATH" 2>/dev/null || true
 rm -f /usr/local/etc/php/conf.d/php-sendmail.ini
 
 # ---------------------------------------------------------------- Mail (msmtp)
+section "Mail (msmtp, PHP mail())"
 def MAIL_RELAY_HOST "host.docker.internal" "host.docker.internal"
 def MAIL_RELAY_PORT "25" "25"
 def MAIL_FROM       "noreply@gleesh.net" "noreply@gleesh.net"
-printf 'defaults\nauth off\ntls off\nlogfile /proc/self/fd/2\nhost %s\nport %s\nfrom %s\naccount default\n' \
-  "$MAIL_RELAY_HOST" "$MAIL_RELAY_PORT" "$MAIL_FROM" > /etc/msmtprc
-chmod 0644 /etc/msmtprc
+def MAIL_RELAY_TLS  "off" "off"            # off | on (SMTPS) | starttls
+opt MAIL_RELAY_USER
+opt MAIL_RELAY_PASSWORD
+case "${MAIL_RELAY_TLS,,}" in
+  off|0|no|false) mtls='tls off' ;;
+  starttls)       mtls=$'tls on\ntls_starttls on\ntls_trust_file /etc/ssl/certs/ca-certificates.crt' ;;
+  on|1|yes|true)  mtls=$'tls on\ntls_starttls off\ntls_trust_file /etc/ssl/certs/ca-certificates.crt' ;;
+  *) echo "dockerweb: MAIL_RELAY_TLS='$MAIL_RELAY_TLS' ist ungueltig (off, on, starttls)" >&2; exit 1 ;;
+esac
+if [ -n "${MAIL_RELAY_USER:-}" ]; then
+  mauth=$(printf 'auth on\nuser %s\npassword %s' "$MAIL_RELAY_USER" "${MAIL_RELAY_PASSWORD:-}")
+else
+  mauth='auth off'
+fi
+printf 'defaults\n%s\n%s\nlogfile /proc/self/fd/2\nhost %s\nport %s\nfrom %s\naccount default\n' \
+  "$mauth" "$mtls" "$MAIL_RELAY_HOST" "$MAIL_RELAY_PORT" "$MAIL_FROM" > /etc/msmtprc
+# PHP ruft sendmail als www-data auf; mit Passwort nur fuer root und www-data lesbar
+if [ -n "${MAIL_RELAY_USER:-}" ]; then chown root:33 /etc/msmtprc; chmod 0640 /etc/msmtprc; else chmod 0644 /etc/msmtprc; fi
+unset mauth mtls
 
 # ---------------------------------------------------------------- Apache
+section "Apache"
+def APACHE_SERVER_NAME                "localhost" "localhost"
 def APACHE_ALLOW_OVERRIDE             "All"   "All"
 def APACHE_START_SERVERS              "3"     "2"
 def APACHE_MIN_SPARE_SERVERS          "3"     "2"
@@ -132,11 +192,11 @@ def APACHE_ACCESS_LOG_FORMAT          "standard" "extended"
 def APACHE_ERROR_LOG_VERBOSE          "0"     "1"
 def APACHE_SECURITY_HEADERS           "1"     "1"
 def APACHE_FRAME_OPTIONS              "SAMEORIGIN" "SAMEORIGIN"
+def APACHE_REFERRER_POLICY            "strict-origin-when-cross-origin" "strict-origin-when-cross-origin"
+def APACHE_DENY_SENSITIVE             "1"     "1"
 def APACHE_DEFLATE                    "1"     "0"
 def APACHE_EXPIRES                    "1"     "0"
-for v in APACHE_HSTS APACHE_REFERRER_POLICY APACHE_PERMISSIONS_POLICY APACHE_TRUSTED_PROXIES_EXTRA APACHE_EXTRA_CONF; do
-  [ -n "${!v:-}" ] && SUMMARY+=("$v=${!v}")
-done
+for v in APACHE_HSTS APACHE_PERMISSIONS_POLICY APACHE_TRUSTED_PROXIES_EXTRA APACHE_EXTRA_CONF; do opt "$v"; done
 
 APACHE_CONF=/etc/apache2/conf-enabled/99-dockerweb.conf
 {
@@ -149,7 +209,7 @@ cat <<EOF
 	Require all granted
 </Directory>
 
-ServerName localhost
+ServerName $APACHE_SERVER_NAME
 ServerTokens Prod
 ServerSignature Off
 TraceEnable Off
@@ -186,6 +246,19 @@ RemoteIPTrustedProxy 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32
 EOF
 [ -n "${APACHE_TRUSTED_PROXIES_EXTRA:-}" ] && echo "RemoteIPTrustedProxy ${APACHE_TRUSTED_PROXIES_EXTRA//,/ }"
 echo
+if [ "$(bool01 "$APACHE_DENY_SENSITIVE")" = 1 ]; then
+  # Versteckte Dateien (.env, .user.ini, .DS_Store ...) und liegengebliebene Dumps/Sicherungen.
+  # .well-known/ ist ein Ordner und bleibt erreichbar.
+cat <<'EOF'
+<FilesMatch "^\.">
+	Require all denied
+</FilesMatch>
+<FilesMatch "(\.(sql|sql\.gz|sql\.zip|bak|old|orig|save|swp|swo)|~)$">
+	Require all denied
+</FilesMatch>
+
+EOF
+fi
 if [ "$APACHE_ACCESS_LOG_FORMAT" = "extended" ]; then
   # %{c}a = direkter Gegenueber (Proxy), %D = Dauer in Mikrosekunden
   echo 'LogFormat "%a (via %{c}a) %l %u %t \"%r\" %>s %O %Dus \"%{Referer}i\" \"%{User-Agent}i\"" combined'
@@ -202,7 +275,7 @@ if [ "$(bool01 "$APACHE_SECURITY_HEADERS")" = 1 ]; then
   echo '	Header set X-Content-Type-Options "nosniff"'
   echo "	Header set X-Frame-Options \"$APACHE_FRAME_OPTIONS\""
   [ -n "${APACHE_HSTS:-}" ] && echo "	Header always set Strict-Transport-Security \"$APACHE_HSTS\""
-  [ -n "${APACHE_REFERRER_POLICY:-}" ] && echo "	Header always set Referrer-Policy \"$APACHE_REFERRER_POLICY\""
+  [ -n "$APACHE_REFERRER_POLICY" ] && [ "$APACHE_REFERRER_POLICY" != off ] && echo "	Header always set Referrer-Policy \"$APACHE_REFERRER_POLICY\""
   [ -n "${APACHE_PERMISSIONS_POLICY:-}" ] && echo "	Header always set Permissions-Policy \"$APACHE_PERMISSIONS_POLICY\""
   echo '</IfModule>'
 fi
@@ -242,9 +315,27 @@ fi
 # alte, per Datei gemountete Override-Konfiguration nicht doppelt laden
 rm -f /etc/apache2/conf-enabled/99-apache2_override.conf 2>/dev/null || true
 
+# ---------------------------------------------------------------- Webroot-Rechte
+# Ersetzt fixWebrootChmod.sh auf den Hosts. Vorgaben wie bisher: 33:33 (www-data), 770.
+section "Webroot-Rechte"
+def WEBROOT_OWNER      "33:33" "33:33"
+def WEBROOT_DIR_MODE   "770"   "770"
+def WEBROOT_FILE_MODE  "770"   "770"
+def WEBROOT_FIX_PERMS  "off"   "off"   # off | start (beim Containerstart im Hintergrund angleichen)
+opt WEBROOT_UMASK                      # z. B. 0007: neue Dateien von PHP ohne Rechte fuer "andere"
+case "${WEBROOT_FIX_PERMS,,}" in
+  off|0|no|false|start|1|on|yes|true) ;;
+  *) echo "dockerweb: WEBROOT_FIX_PERMS='$WEBROOT_FIX_PERMS' ist ungueltig (off, start)" >&2; exit 1 ;;
+esac
+if [ -n "${WEBROOT_UMASK:-}" ] && ! [[ "$WEBROOT_UMASK" =~ ^0?[0-7]{3}$ ]]; then
+  echo "dockerweb: WEBROOT_UMASK='$WEBROOT_UMASK' ist kein Oktalwert" >&2; exit 1
+fi
+
 # ---------------------------------------------------------------- Startwerte fuer die App
 # STARTUP_EPOCH_VARS="A B": jede genannte Variable bekommt beim Start den Unix-Zeitstempel
 # (z. B. PASSWORDSH_ASSET_VERSION fuer Cache-Busting).
+section "App"
+opt STARTUP_EPOCH_VARS
 if [ -n "${STARTUP_EPOCH_VARS:-}" ]; then
   now=$(date +%s)
   for v in ${STARTUP_EPOCH_VARS//,/ }; do
@@ -259,8 +350,18 @@ mkdir -p /run/dockerweb
   echo "DOCKERWEB_IMAGE_BUILD=$(cat /usr/share/dockerweb/build-info 2>/dev/null || echo unbekannt)"
   printf '%s\n' "${SUMMARY[@]}"
 } > /run/dockerweb/settings
+printf '%s\n' "${ENVOUT[@]}" > /run/dockerweb/env
+chmod 0600 /run/dockerweb/env
 
 [ "$RENDER_ONLY" = 1 ] && exit 0
+
+case "${WEBROOT_FIX_PERMS,,}" in
+  start|1|on|yes|true)
+    if [ -d /var/www/html ]; then
+      ( dockerweb fix-perms 2>&1 | sed 's/^/dockerweb fix-perms: /' >&2 ) &
+    fi ;;
+esac
+[ -n "${WEBROOT_UMASK:-}" ] && umask "$WEBROOT_UMASK"
 
 if [ "$#" -eq 0 ]; then set -- apache2-foreground; fi
 exec "$@"

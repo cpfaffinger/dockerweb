@@ -61,6 +61,10 @@ bedeutet „Vorgabe des Profils“.
 | LogLevel / ausführliches Error-Log | warn / nein | info / ja |
 | deflate und expires | an | aus |
 
+Für beide Profile gleich: `expose_php` aus, Sessions mit `use_strict_mode` und `httponly`,
+`Referrer-Policy: strict-origin-when-cross-origin`, gesperrt sind versteckte Dateien (`.env`, `.user.ini`, `.git/` …)
+und liegengebliebene Dumps und Sicherungen (`*.sql`, `*.bak`, `*.old`, `*~`). Abschalten mit `APACHE_DENY_SENSITIVE=0`.
+
 Bisherige Sonderfälle als `.env`-Zeilen:
 
 | Stage | bisher | jetzt |
@@ -76,8 +80,29 @@ Mit `PHP_INI_EXTRA` und `APACHE_EXTRA_CONF` lassen sich beliebige weitere Zeilen
 Wirksame Werte anzeigen:
 
 ```bash
-docker exec web_<stage> dockerweb config
+docker exec web_<stage> dockerweb config   # kurz: gesetzte Werte und wichtige ini-Werte
+docker exec web_<stage> dockerweb env      # alle Variablen mit wirksamem Wert, als .env verwendbar
 ```
+
+`dockerweb env` listet auch die optionalen Variablen ohne Wert. Passwörter erscheinen nur als `***`.
+
+## Rechte im Webroot
+
+Bisher lag auf jedem Host ein `fixWebrootChmod.sh`, das alle Webroots auf `33:33` und `770` gesetzt hat.
+Das macht jetzt der Container selbst, mit denselben Vorgaben:
+
+| Variable | Vorgabe | Bedeutung |
+|---|---|---|
+| `WEBROOT_OWNER` | `33:33` | uid:gid (www-data) |
+| `WEBROOT_DIR_MODE` | `770` | Rechte der Ordner |
+| `WEBROOT_FILE_MODE` | `770` | Rechte der Dateien |
+| `WEBROOT_FIX_PERMS` | `off` | `start`: beim Containerstart im Hintergrund angleichen |
+| `WEBROOT_UMASK` | leer (0022) | Umask für Apache/PHP, z. B. `0007` |
+
+`dockerweb fix-perms` fasst nur abweichende Einträge an und folgt keinen Symlinks. `restore` ruft es danach selbst auf.
+
+Dateien, die ein Cronjob per `docker exec web_<stage> php …` anlegt, gehören root. Mit
+`docker exec -u www-data web_<stage> php …` entstehen sie gleich mit dem richtigen Eigentümer.
 
 ## Sicherung und Wiederherstellung
 
@@ -88,7 +113,7 @@ docker exec web_<stage> dockerweb save 1        # statt ./save.sh 1
 docker exec web_<stage> dockerweb restore 1     # statt ./restore.sh 1
 docker exec web_<stage> dockerweb delete 1      # statt ./delete.sh 1
 docker exec web_<stage> dockerweb list
-docker exec -it web_<stage> dockerweb wipe      # fragt nach, ohne Terminal nur mit --yes
+docker exec -it web_<stage> dockerweb wipe      # nur bei STAGE=DEV; fragt nach, ohne Terminal nur mit --yes
 docker exec web_<stage> dockerweb fix-perms     # statt fixWebrootChmod.sh
 docker exec -it web_<stage> dockerweb db        # mariadb-Shell auf die Stage-DB
 ```

@@ -40,9 +40,18 @@ facility() {
   echo "$f"
 }
 
+# Eigentuemer und Rechte im Webroot (ersetzt fixWebrootChmod.sh auf den Hosts).
+# Fasst nur Eintraege an, die abweichen; Symlinks werden nicht verfolgt.
 fix_perms() {
-  chown -R 33:33 "$WEBROOT"
-  chmod -R 770 "$WEBROOT"
+  local owner=${WEBROOT_OWNER:-33:33} dmode=${WEBROOT_DIR_MODE:-770} fmode=${WEBROOT_FILE_MODE:-770}
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || die "WEBROOT_OWNER='$owner' muss uid:gid sein"
+  [[ "$dmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_DIR_MODE='$dmode' ist kein Oktalwert"
+  [[ "$fmode" =~ ^[0-7]{3,4}$ ]] || die "WEBROOT_FILE_MODE='$fmode' ist kein Oktalwert"
+  local u=${owner%%:*} g=${owner#*:} n1 n2 n3
+  n1=$(find "$WEBROOT" -xdev \( ! -uid "$u" -o ! -gid "$g" \) -print -exec chown -h "$owner" {} + | wc -l)
+  n2=$(find "$WEBROOT" -xdev -type d ! -perm "$dmode" -print -exec chmod "$dmode" {} + | wc -l)
+  n3=$(find "$WEBROOT" -xdev -type f ! -perm "$fmode" -print -exec chmod "$fmode" {} + | wc -l)
+  echo "Webroot $owner, Ordner $dmode, Dateien $fmode: $n1 Eigentuemer, $n2 Ordner, $n3 Dateien korrigiert"
 }
 
 reload_apache() {
@@ -100,6 +109,10 @@ cmd_list() {
 }
 
 cmd_wipe() {
+  # Nur auf Entwicklungs-Stages: STAGE=DEV in der .env (wie bisher von den Apps genutzt).
+  # Bewusst nicht per Variable abschaltbar.
+  local s=${STAGE:-}
+  [ "${s^^}" = DEV ] || die "wipe ist nur auf Stages mit STAGE=DEV erlaubt (hier: STAGE='${STAGE:-}')"
   need_db
   if [ "${1:-}" != "--yes" ]; then
     [ -t 0 ] || die "wipe ohne Terminal nur mit --yes"
@@ -129,6 +142,13 @@ cmd_config() {
   php -r 'foreach (["memory_limit","max_execution_time","max_input_vars","post_max_size","upload_max_filesize","display_errors","error_reporting","opcache.enable","opcache.jit","date.timezone","session.cookie_secure"] as $k) printf("%-28s %s\n", $k, ini_get($k));'
 }
 
+# Vollstaendige Liste aller Einstellungen mit wirksamem Wert, direkt als .env verwendbar.
+cmd_env() {
+  [ -f /run/dockerweb/env ] || die "noch keine Einstellungen erzeugt"
+  echo "# dockerweb-Einstellungen, Profil ${DOCKERWEB_PROFILE:-prd}, Stand Containerstart"
+  cat /run/dockerweb/env
+}
+
 usage() {
   cat <<'EOF'
 dockerweb <befehl>
@@ -136,8 +156,9 @@ dockerweb <befehl>
   restore [N]     Sicherung N zurueckspielen (Webroot ersetzen, DB einspielen, Apache neu laden)
   delete [N]      Sicherung N loeschen
   list            Sicherungen anzeigen
-  wipe [--yes]    Webroot leeren und alle Tabellen loeschen
-  fix-perms       Webroot auf 33:33 und 770 setzen
+  wipe [--yes]    Webroot leeren und alle Tabellen loeschen (nur bei STAGE=DEV)
+  fix-perms       Eigentuemer/Rechte im Webroot setzen (WEBROOT_OWNER, _DIR_MODE, _FILE_MODE)
+  env             alle dockerweb-Variablen mit ihrem wirksamen Wert im .env-Format
   db [args]       mariadb-Client auf die Stage-DB
   dump            DB-Dump nach stdout
   config          wirksame dockerweb-Einstellungen anzeigen
@@ -154,7 +175,8 @@ case "$c" in
   delete)      cmd_delete "$@" ;;
   list)        cmd_list ;;
   wipe)        cmd_wipe "$@" ;;
-  fix-perms)   fix_perms; echo ok ;;
+  fix-perms)   fix_perms ;;
+  env)         cmd_env ;;
   db)          need_db; run_db mariadb "$DBNAME" "$@" ;;
   dump)        need_db; run_db mariadb-dump --single-transaction --quick --hex-blob --routines --triggers --events "$DBNAME" ;;
   config)      cmd_config ;;
