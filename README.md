@@ -230,6 +230,8 @@ curl -fsSL https://raw.githubusercontent.com/cpfaffinger/dockerweb/main/host/ins
 This installs `/usr/local/sbin/dockerweb-update`, `dockerweb-update.service`, `dockerweb-update.timer`
 (daily 03:30 plus up to one hour random delay) and `/etc/dockerweb/update.conf.example`, then enables the timer. An existing
 `/etc/dockerweb/update.conf` is kept.
+To run `dockerweb-update` from your own scheduler instead (cron, a maintenance script), mask the timer with
+`systemctl mask dockerweb-update.timer`; `install.sh` then leaves it masked.
 
 | Setting | Where | Default | Meaning |
 |---|---|---|---|

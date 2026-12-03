@@ -29,5 +29,10 @@ done <<<"$FILES"
 
 bash -n /usr/local/sbin/dockerweb-update
 systemctl daemon-reload
-systemctl enable --now dockerweb-update.timer
-systemctl list-timers dockerweb-update.timer --no-pager | sed -n 2p
+# A host that runs dockerweb-update from its own scheduler masks the timer; leave it that way.
+if [ "$(systemctl is-enabled dockerweb-update.timer 2>/dev/null)" = masked ]; then
+  echo "dockerweb-update.timer is masked, not enabled (dockerweb-update is run by another scheduler)"
+else
+  systemctl enable --now dockerweb-update.timer
+  systemctl list-timers dockerweb-update.timer --no-pager | sed -n 2p
+fi
