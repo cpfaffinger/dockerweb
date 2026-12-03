@@ -65,6 +65,25 @@ Für beide Profile gleich: `expose_php` aus, Sessions mit `use_strict_mode` und 
 `Referrer-Policy: strict-origin-when-cross-origin`, gesperrt sind versteckte Dateien (`.env`, `.user.ini`, `.git/` …)
 und liegengebliebene Dumps und Sicherungen (`*.sql`, `*.bak`, `*.old`, `*~`). Abschalten mit `APACHE_DENY_SENSITIVE=0`.
 
+### Absichtlich so
+
+**OPcache ohne Zeitstempelprüfung (prd).** `PHP_OPCACHE_VALIDATE_TIMESTAMPS=0` sorgt dafür, dass PHP den Code
+einmal lädt und danach nicht mehr auf die Dateien schaut. Eine kompromittierte App kann ihren eigenen Code zur
+Laufzeit zwar auf der Platte überschreiben, ausgeführt wird aber weiter der geladene Stand. Ein Code-Deploy
+wird deshalb erst nach einem Reload wirksam:
+
+```bash
+docker exec web_<stage> apache2ctl -k graceful   # oder: systemctl restart dockerweb@<stage>
+```
+
+`dockerweb restore` macht das selbst. Im dev-Profil ist der OPcache aus, dort wirken Änderungen sofort.
+Nicht auf `1` stellen, nur um sich den Reload nach dem Deploy zu sparen.
+
+**Sessions im RAM.** `/var/lib/php/sessions` ist ein tmpfs (siehe `docker-compose.yml`). Sessions liegen damit
+nie auf der Platte, landen in keiner Sicherung und sind nach einem Neustart des Containers weg. Das heißt: Jeder
+Neustart, auch das Update auf ein neues Image, meldet alle Benutzer der Stage ab. Updates deshalb zu ruhigen
+Zeiten einspielen.
+
 Bisherige Sonderfälle als `.env`-Zeilen:
 
 | Stage | bisher | jetzt |

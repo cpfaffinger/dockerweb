@@ -21,6 +21,8 @@ services:
     volumes:
       - ./webroot:/var/www/html
       - ./backups:/var/www/backups
+      # Sessions absichtlich nur im RAM: nie auf der Platte, in keiner Sicherung.
+      # Folge: jeder Neustart/Image-Update meldet alle Benutzer ab.
       - type: tmpfs
         target: /var/lib/php/sessions
         tmpfs:
