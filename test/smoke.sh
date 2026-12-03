@@ -114,11 +114,18 @@ trap 'cleanup; kill $SINKPID 2>/dev/null || true' EXIT
 sleep 1
 sendtest() { docker run --rm --network host -e MAIL_RELAY_HOST=127.0.0.1 -e MAIL_RELAY_PORT=2525 "$@" "$IMG" bash -c \
   'dockerweb-entrypoint true && runuser -u www-data -- php -r "exit(mail(\"to@example.com\",\"Betreff\",\"Text\") ? 0 : 1);"' 2>&1; }
-out=$(sendtest) || fail "mail() mit Vorgabe: $out"
+out=$(sendtest -e STAGE_HOSTNAME=www.beispiel.at) || fail "mail() mit Vorgabe: $out"
 grep -q 'cannot log' <<<"$out" && fail "msmtp-Logwarnung: $out"
-grep -q '^C: EHLO gleesh.net$' "$SINKLOG" || fail "EHLO nicht aus MAIL_FROM"
-grep -q '^C: MAIL FROM:<noreply@gleesh.net>' "$SINKLOG" || fail "Umschlag-Absender"
-grep -q '^    From: noreply@gleesh.net$' "$SINKLOG" || fail "From-Header"
+grep -q '^C: EHLO www.beispiel.at$' "$SINKLOG" || fail "EHLO nicht aus STAGE_HOSTNAME"
+grep -q '^C: MAIL FROM:<noreply@beispiel.at>' "$SINKLOG" || fail "Umschlag-Absender"
+grep -q '^    From: noreply@beispiel.at$' "$SINKLOG" || fail "From-Header"
+: > "$SINKLOG"
+out=$(sendtest -e STAGENAME=shop_kunde_example_com) || fail "mail() ohne STAGE_HOSTNAME: $out"
+grep -q 'STAGE_HOSTNAME fehlt, aus STAGENAME geraten: shop.kunde.example.com' <<<"$out" || fail "Warnung zum geratenen Hostnamen fehlt"
+grep -q '^C: MAIL FROM:<noreply@kunde.example.com>' "$SINKLOG" || fail "Absender aus STAGENAME"
+: > "$SINKLOG"
+out=$(sendtest -e STAGE_HOSTNAME=ter-min.com) || fail "mail() zweistufig: $out"
+grep -q '^C: MAIL FROM:<noreply@ter-min.com>' "$SINKLOG" || fail "Absender bei zweistufigem Hostnamen"
 : > "$SINKLOG"
 out=$(sendtest -e MAIL_RELAY_USER=smtpuser -e 'MAIL_RELAY_PASSWORD=p w#"x \ y' -e MAIL_RELAY_AUTH=plain \
   -e MAIL_FROM=web@example.org -e 'MAIL_FROM_NAME=Test Stage') || fail "mail() mit Anmeldung: $out"

@@ -67,6 +67,21 @@ for v in DOCKERWEB_TAG MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH; do opt "$v"; done
 section "Datenbank-Client (dockerweb save/restore/db)"
 for v in DBPORT DB_SSL_VERIFY DB_CLIENT_OPTS; do opt "$v"; done
 section "Allgemein"
+# Oeffentlicher Hostname der Stage, z. B. www.danceplus.at. Grundlage fuer Mail-Absender, EHLO und
+# ServerName. Fehlt er, wird er aus STAGENAME geraten (_ -> .); das stimmt nicht bei Bindestrichen
+# (www_kapap_stpoelten_at), deshalb besser in der .env setzen.
+if [ -z "${STAGE_HOSTNAME:-}" ]; then
+  if [ -n "${STAGENAME:-}" ]; then
+    STAGE_HOSTNAME=${STAGENAME//_/.}
+    echo "dockerweb: STAGE_HOSTNAME fehlt, aus STAGENAME geraten: $STAGE_HOSTNAME" >&2
+  else
+    STAGE_HOSTNAME=$(hostname -f 2>/dev/null || hostname)
+    echo "dockerweb: STAGE_HOSTNAME und STAGENAME fehlen, verwende Containernamen: $STAGE_HOSTNAME" >&2
+  fi
+fi
+STAGE_HOSTNAME=${STAGE_HOSTNAME,,}
+[[ "$STAGE_HOSTNAME" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || { echo "dockerweb: STAGE_HOSTNAME='$STAGE_HOSTNAME' ist kein Hostname" >&2; exit 1; }
+def STAGE_HOSTNAME "$STAGE_HOSTNAME" "$STAGE_HOSTNAME"
 def TZ                    "Europe/Vienna"       "Europe/Vienna"
 if [ -f "/usr/share/zoneinfo/$TZ" ]; then
   ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime && echo "$TZ" > /etc/timezone
@@ -160,9 +175,15 @@ def MAIL_RELAY_TLS_CERTCHECK "on" "on"
 opt MAIL_RELAY_USER
 opt MAIL_RELAY_PASSWORD
 def MAIL_RELAY_AUTH "on" "on"              # on = beste Methode, sonst plain, login, cram-md5, ...
-def MAIL_FROM       "noreply@gleesh.net" "noreply@gleesh.net"
+# Mail-Domain: Hostname ohne das erste Label, wenn er mindestens drei Labels hat
+# (www.danceplus.at -> danceplus.at, teststage.gleesh.net -> gleesh.net, ter-min.com bleibt).
+mdom=$STAGE_HOSTNAME
+if [[ "$mdom" == *.*.* ]]; then mdom=${mdom#*.}; fi
+def MAIL_DOMAIN     "$mdom" "$mdom"
+def MAIL_FROM       "noreply@$MAIL_DOMAIN" "noreply@$MAIL_DOMAIN"
 opt MAIL_FROM_NAME
-def MAIL_HELO       "${MAIL_FROM##*@}" "${MAIL_FROM##*@}"
+def MAIL_HELO       "$STAGE_HOSTNAME" "$STAGE_HOSTNAME"
+unset mdom
 def MAIL_LOG        "off" "off"            # off | stdout | Dateipfad
 # Wert fuer msmtprc in Anfuehrungszeichen. msmtp entfernt nur die aeusseren Anfuehrungszeichen und
 # kennt keine Escapes, damit kommen Leerzeichen, #, " und \ unveraendert an (getestet mit 1.8.28).
@@ -210,7 +231,7 @@ if [ -n "${MAIL_RELAY_USER:-}" ]; then chown root:33 /etc/msmtprc; chmod 0640 /e
 
 # ---------------------------------------------------------------- Apache
 section "Apache"
-def APACHE_SERVER_NAME                "localhost" "localhost"
+def APACHE_SERVER_NAME                "$STAGE_HOSTNAME" "$STAGE_HOSTNAME"
 def APACHE_ALLOW_OVERRIDE             "All"   "All"
 def APACHE_START_SERVERS              "3"     "2"
 def APACHE_MIN_SPARE_SERVERS          "3"     "2"

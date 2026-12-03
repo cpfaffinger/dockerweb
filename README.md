@@ -40,6 +40,11 @@ Die Unit `dockerweb@<stage>.service` bleibt unverändert, ebenso Port `280<STAGE
 
 Es gibt kein `Dockerfile`, kein `config/` und keine `*.sh` mehr im Stage-Ordner.
 
+Neu in der `.env` ist `STAGE_HOSTNAME`, der öffentliche Hostname der Stage (z. B. `www.danceplus.at`).
+Daraus leitet das Image Mail-Absender, `EHLO` und Apache-`ServerName` ab, im Image steht keine Domain fest.
+Fehlt die Variable, rät der Container sie aus `STAGENAME` (`_` wird zu `.`) und schreibt eine Warnung ins Log.
+Das stimmt nicht, wenn der Hostname Bindestriche hat (`www_kapap_stpoelten_at`), deshalb bei der Umstellung setzen.
+
 ## Einstellungen über die .env
 
 Alle Einstellungen mit Vorgaben stehen in [`rootfs/usr/share/dockerweb/env.example`](rootfs/usr/share/dockerweb/env.example),
@@ -110,9 +115,22 @@ docker exec web_<stage> dockerweb env      # alle Variablen mit wirksamem Wert, 
 PHP `mail()` geht über msmtp (`/usr/sbin/sendmail`). Vorgabe wie bisher: Postfix am Host
 (`host.docker.internal:25`), ohne TLS und Anmeldung.
 
-Absender: Umschlag und `From:`-Header sind `MAIL_FROM` (Vorgabe `noreply@gleesh.net`), nicht `www-data@localhost`.
-Setzt die App selbst einen `From:`-Header oder `-f`, gilt der der App. `MAIL_FROM_NAME` ergänzt einen Anzeigenamen.
-Im `EHLO` meldet sich der Container mit der Domain aus `MAIL_FROM` (`MAIL_HELO`), nicht mit `localhost`.
+Absender: Umschlag und `From:`-Header sind `MAIL_FROM`, nicht `www-data@localhost`. Die Vorgabe wird aus
+`STAGE_HOSTNAME` gebaut:
+
+| Variable | Vorgabe | Beispiel `STAGE_HOSTNAME=www.danceplus.at` |
+|---|---|---|
+| `MAIL_DOMAIN` | Hostname ohne erstes Label, wenn er mindestens drei Labels hat | `danceplus.at` |
+| `MAIL_FROM` | `noreply@<MAIL_DOMAIN>` | `noreply@danceplus.at` |
+| `MAIL_HELO` | `STAGE_HOSTNAME` | `www.danceplus.at` |
+
+`teststage.gleesh.net` ergibt `noreply@gleesh.net`, `ter-min.com` bleibt `noreply@ter-min.com`.
+Jede der drei Variablen lässt sich einzeln setzen. Setzt die App selbst einen `From:`-Header oder `-f`, gilt der
+der App. `MAIL_FROM_NAME` ergänzt einen Anzeigenamen.
+
+Wichtig für die Zustellung: Die Absender-Domain muss den Mailserver erlauben, über den verschickt wird (SPF, bei
+Bedarf DKIM am Postfix oder Smarthost). Bisher ging alles als `noreply@gleesh.net` raus. Wer für eine Domain
+noch keinen SPF-Eintrag hat, setzt bei der Umstellung vorerst `MAIL_FROM=noreply@gleesh.net`.
 
 Entfernter Smarthost statt Postfix am Host:
 
