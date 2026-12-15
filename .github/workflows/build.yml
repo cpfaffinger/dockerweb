@@ -5,6 +5,10 @@ name: build
 #  - by hand (workflow_dispatch)
 #  - every 6 hours, but only if php:<series>-apache on Docker Hub has a new digest
 #    (Docker Hub has no webhooks for official images, hence the schedule)
+#    or the Debian packages in the published image have updates (security fixes between base images)
+#
+# GitHub disables scheduled workflows of a public repository after 60 days without commits.
+# The keepalive job enables this workflow again on every scheduled or manual run, which resets that counter.
 #
 # Only two kinds of tags are kept: php85 (php86, ...) per series and latest for the newest series.
 # The cleanup job deletes every other version from the registry, so storage does not grow.
@@ -38,6 +42,23 @@ jobs:
       series: "8.5"
       latest: true
       force: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+
+  keepalive:
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Enable this workflow again (resets the 60 day inactivity counter)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          # workflow_ref: owner/repo/.github/workflows/build.yml@refs/heads/main
+          file=${WORKFLOW_REF%@*}; file=${file##*/}
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$file/enable" --silent
+          echo "enabled $file"
 
   cleanup:
     needs: [php85]

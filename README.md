@@ -194,8 +194,13 @@ Apache is reloaded gracefully, which also empties the OPcache; no container rest
 The [GitHub Action](.github/workflows/build.yml) builds one image per PHP series
 
 - on every push to `main`,
-- every 6 hours if `php:8.5-apache` on Docker Hub has a new digest (new PHP release or new Debian base),
+- every 6 hours if `php:8.5-apache` on Docker Hub has a new digest (new PHP release or new Debian base)
+  or if `apt-get upgrade` inside the published image would update a package (Debian security fixes for
+  Apache, OpenSSL, Ghostscript, image libraries, ... come out between base images),
 - by hand via "Run workflow".
+
+GitHub switches off scheduled workflows in a public repository after 60 days without commits. The workflow
+therefore enables itself again on every scheduled run, so the 6 hour checks keep running without commits.
 
 It builds natively on GitHub runners for `linux/amd64` and `linux/arm64` and runs
 [`test/smoke.sh`](test/smoke.sh) on both before publishing.

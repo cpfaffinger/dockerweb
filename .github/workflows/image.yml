@@ -33,6 +33,7 @@ jobs:
       php_version: ${{ steps.base.outputs.php_version }}
       image: ${{ steps.base.outputs.image }}
       tag: ${{ steps.base.outputs.tag }}
+      packages_state: ${{ steps.packages.outputs.state }}
     steps:
       - name: Query the base image on Docker Hub
         id: base
@@ -50,12 +51,48 @@ jobs:
           echo "tag=php${PHP_SERIES//./}" >> "$GITHUB_OUTPUT"
           echo "base: $BASE@$digest (PHP $php_version)"
 
+      - name: Look for package updates in the published image
+        id: packages
+        env:
+          IMAGE: ${{ steps.base.outputs.image }}
+          TAG: ${{ steps.base.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The base image only changes with a new PHP release or Debian base image. Security fixes for
+          # the packages in the image (apache2, openssl, ghostscript, image libraries, ...) come in between.
+          # So ask apt inside the published image which installed packages have a newer version.
+          # Same command as in the Dockerfile (apt-get upgrade); arm64 gets the same Debian versions.
+          : > updates.txt
+          if ! docker pull -q --platform linux/amd64 "$IMAGE:$TAG" > /dev/null 2>&1; then
+            echo "no published image $IMAGE:$TAG"
+            echo "updates=-1" >> "$GITHUB_OUTPUT"
+            echo "state=none-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docker run --rm -i --platform linux/amd64 --user 0 --entrypoint bash "$IMAGE:$TAG" -s > apt.txt <<'EOF'
+          set -euo pipefail
+          apt-get update -qq > /dev/null
+          dpkg-query -W -f 'I ${Package} ${Version}\n'
+          apt-get -s -o Debug::NoLocking=1 upgrade | sed -n 's/^Inst \([^ ]*\) .*(\([^ ]*\) .*/U \1 \2/p'
+          EOF
+          awk '$1 == "U" { print $2 " " $3 }' apt.txt > updates.txt
+          updates=$(wc -l < updates.txt)
+          # Package versions after the update, i.e. what a new build contains. Its hash is the build
+          # cache key for the apt layer (PACKAGES_STATE in the Dockerfile): it changes when updates are
+          # pending and stays the same while there are none, so pushes keep using the cache.
+          state=$(awk '{ v[$2] = $3 } END { for (p in v) print p, v[p] }' apt.txt | LC_ALL=C sort | sha256sum | cut -c1-16)
+          echo "$(awk '$1 == "I"' apt.txt | wc -l) packages installed, $updates with updates, state $state"
+          sed 's/^/  /' updates.txt
+          echo "updates=$updates" >> "$GITHUB_OUTPUT"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+
       - name: Decide whether to build
         id: decide
         env:
           DIGEST: ${{ steps.base.outputs.digest }}
           IMAGE: ${{ steps.base.outputs.image }}
           TAG: ${{ steps.base.outputs.tag }}
+          UPDATES: ${{ steps.packages.outputs.updates }}
           EVENT: ${{ github.event_name }}
           FORCE: ${{ inputs.force }}
         run: |
@@ -67,10 +104,17 @@ jobs:
           if [ "$EVENT" = push ]; then build=true; fi
           if [ "$FORCE" = true ]; then build=true; fi
           if [ "$current" != "$DIGEST" ]; then build=true; fi
+          if [ "$UPDATES" != 0 ]; then build=true; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "### Base $BASE" >> "$GITHUB_STEP_SUMMARY"
           echo "- Docker Hub: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- ghcr.io $TAG: \`${current:-none}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$UPDATES" = -1 ]; then
+            echo "- package updates: no published image" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- package updates: $UPDATES" >> "$GITHUB_STEP_SUMMARY"
+            sed -n '1,50s/^/  - /p' updates.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "- build: **$build**" >> "$GITHUB_STEP_SUMMARY"
 
   build:
@@ -118,6 +162,7 @@ jobs:
             PHP_SERIES=${{ env.PHP_SERIES }}
             BASE_IMAGE=${{ env.BASE }}@${{ env.BASE_DIGEST }}
             BASE_DIGEST=${{ env.BASE_DIGEST }}
+            PACKAGES_STATE=${{ needs.check.outputs.packages_state }}
             IMAGE_VERSION=${{ env.IMAGE_VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
           cache-from: type=gha,scope=${{ env.PAIR }}
@@ -136,6 +181,7 @@ jobs:
             PHP_SERIES=${{ env.PHP_SERIES }}
             BASE_IMAGE=${{ env.BASE }}@${{ env.BASE_DIGEST }}
             BASE_DIGEST=${{ env.BASE_DIGEST }}
+            PACKAGES_STATE=${{ needs.check.outputs.packages_state }}
             IMAGE_VERSION=${{ env.IMAGE_VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
           labels: |

@@ -20,6 +20,11 @@ LABEL org.opencontainers.image.title="dockerweb" \
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# Hash of the Debian package versions this build should end up with (set by the GitHub Action).
+# A new value invalidates the build cache from here on, so the apt-get below really fetches the
+# updates instead of reusing the cached layer of an older build on the same base image.
+ARG PACKAGES_STATE=unknown
+
 # System packages: runtime tools for the apps (OCR/PDF, SNMP, mail relay, database client)
 # and the -dev packages for the PHP extensions.
 RUN export DEBIAN_FRONTEND=noninteractive && \
