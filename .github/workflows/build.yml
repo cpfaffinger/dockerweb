@@ -1,7 +1,7 @@
 name: build
 
 # Builds ghcr.io/<owner>/dockerweb, one image per PHP series, for linux/amd64 and linux/arm64
-#  - on every push to main (except documentation and host updater changes)
+#  - on every push to main (except documentation changes)
 #  - by hand (workflow_dispatch)
 #  - every 6 hours, but only if php:<series>-apache on Docker Hub has a new digest
 #    (Docker Hub has no webhooks for official images, hence the schedule)
@@ -17,7 +17,7 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**", "host/**"]
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
     inputs:
       force:

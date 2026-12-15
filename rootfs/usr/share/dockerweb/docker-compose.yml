@@ -3,7 +3,7 @@
 #
 # Start/stop:          systemctl restart dockerweb@<stage>   (or docker compose up -d)
 # Update by hand:      docker compose pull && docker compose up -d
-# Automatic updates:   dockerweb-update.timer on the host (see README)
+# Automatic updates:   HostControl (see README)
 
 services:
   web:

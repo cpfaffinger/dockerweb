@@ -62,7 +62,7 @@ unescape() { printf '%b' "$1"; }
 
 # ---------------------------------------------------------------- general
 ENVOUT+=("DOCKERWEB_PROFILE=$PROFILE")
-section "Container (used by docker-compose.yml and the host updater)"
+section "Container (used by docker-compose.yml and HostControl)"
 for v in DOCKERWEB_TAG CONTAINER_HOSTNAME MEM_LIMIT SHM_SIZE HEALTHCHECK_PATH WEBROOT_MODE DOCKERWEB_AUTOUPDATE DOCKERWEB_UPDATE_MIN_AGE; do opt "$v"; done
 case "${WEBROOT_MODE:-rw}" in
   rw|ro) ;;

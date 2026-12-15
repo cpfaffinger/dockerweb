@@ -213,7 +213,7 @@ It builds natively on GitHub runners for `linux/amd64` and `linux/arm64` and run
 There are no other tags. After each build the registry keeps only the images behind these tags and deletes
 everything older, so storage does not grow. The exact PHP patch version, build date and commit are labels of
 the image (`docker exec web_<stage> dockerweb version`). Older images stay on a host until they are pruned,
-which is what the updater uses for rollbacks.
+which is what HostControl uses for rollbacks.
 
 A new PHP series (e.g. 8.6) gets its own job in the workflow and the tag `php86`; `latest` moves to it.
 Stages stay on their series until `DOCKERWEB_TAG` in their `.env` is changed.
@@ -222,40 +222,27 @@ Set the tag per stage with `DOCKERWEB_TAG` in its `.env`.
 
 ## Automatic updates
 
-The image does not update itself. A systemd timer on each docker host pulls the tag of every stage at night
-and recreates only the containers whose image changed. It waits for `healthy` and rolls back to the previous image if the new one does not come up.
-Stages are processed one after another; stages that are not running are skipped.
+The image does not update itself. [HostControl](https://github.com/cpfaffinger/hostcontrol) does it: its agent on
+each docker host sees every stage, the hub compares the image a stage runs with what its tag points at in the
+registry and shows *Update verfügbar* on the stage and server pages. An update (by hand there, or automatically at
+night) pulls the tag, recreates only the `web` container, waits for `healthy` and rolls back to the previous image if
+the new one does not come up. Every update is kept in a history per server, stage and container.
 
-The updater lives in [`host/`](host/) in this repository, not in the image. Install or update it on a host:
+Production units (server marked as production in HostControl, or profile `prd`) take a new image only 24 h after it
+was built, so development hosts get it the first night and production a day later. Two values in the `.env` of a
+stage change that:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/cpfaffinger/dockerweb/main/host/install.sh | bash
-```
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOCKERWEB_AUTOUPDATE=0` | | never update this stage automatically (by hand still works) |
+| `DOCKERWEB_UPDATE_MIN_AGE` | `24h` production, `0` otherwise | apply an image only when it is at least this old, e.g. `0`, `12h`, `2d` |
 
-This installs `/usr/local/sbin/dockerweb-update`, `dockerweb-update.service`, `dockerweb-update.timer`
-(daily 03:30 plus up to one hour random delay) and `/etc/dockerweb/update.conf.example`, then enables the timer. An existing
-`/etc/dockerweb/update.conf` is kept.
-To run `dockerweb-update` from your own scheduler instead (cron, a maintenance script), disable the timer with
-`systemctl disable --now dockerweb-update.timer`; `install.sh` keeps that state on updates.
+Window, time zone and delay are settings of the HostControl hub (see its README, *Image updates*).
 
-| Setting | Where | Default | Meaning |
-|---|---|---|---|
-| `MIN_AGE` | `/etc/dockerweb/update.conf` | `24h` | apply an image only when it is at least this old |
-| `BASE` | `/etc/dockerweb/update.conf` | `/home/dockerweb` | directory with the stages |
-| `HEALTH_TIMEOUT` | `/etc/dockerweb/update.conf` | `180` | seconds to wait for `healthy` before rolling back |
-| `DOCKERWEB_AUTOUPDATE=0` | `.env` of a stage | | skip this stage |
-| `DOCKERWEB_UPDATE_MIN_AGE` | `.env` of a stage | host value | per stage, e.g. `0` for a canary stage |
-
-`MIN_AGE` makes a simple canary setup: development hosts run with `MIN_AGE=0` and get a new image the first
-night, production hosts with `24h` a day later. While an image is too young, the updater keeps the local tag on
-the running image, so a manual restart does not pick it up early.
-
-By hand:
+By hand on a host, without HostControl:
 
 ```bash
-dockerweb-update --dry-run          # what would happen
-dockerweb-update <stage> [...]      # only these stages
-journalctl -u dockerweb-update      # log of the nightly runs
+docker compose pull && docker compose up -d    # in the stage directory
 ```
 
 ## Migrating a site that was built on the server
